@@ -1,36 +1,18 @@
 SHELL:=/bin/bash
 
-bin/analysis :
-	@export RUSTFLAGS="-A dead_code -A unused_variables -A unused_imports -A unused_mut" && \
-	cd compiler && \
-	cargo build \
-	--release \
-	--bin analysis  \
-	--features "analysis instrumentation file_writer" && \
-	cd .. && \
-	mkdir -p ./bin && \
-	mv -v ./compiler/target/release/analysis ./bin/analysis
+build:
+	cargo build --locked --workspace
 
-bin/instrumentation :
-	@export RUSTFLAGS="-A dead_code -A unused_variables -A unused_imports -A unused_mut" && \
-	cd compiler && \
-	cargo build \
-	--release \
-	--bin instrumentation  \
-	--features "instrumentation" && \
-	cd .. && \
-	mkdir -p ./bin && \
-	mv -v ./compiler/target/release/instrumentation ./bin/instrumentation
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example
 
-bin/rusty-unit.jar :
-	pushd rusty-unit && \
-	gradle shadowJar && \
-	popd && \
-	mv -v ./rusty-unit/build/libs/rusty-unit.jar ./bin/rusty-unit.jar
+engine: driver
+	cargo build --locked -p rusty-unit-engine
 
-build : bin/analysis bin/instrumentation bin/rusty-unit.jar
-
-.PHONY: driver test-driver test-core analyze-example feedback-example distance-example
+search-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/search-example.XXXXXX") && \
+	./compiler/driver/target/debug/rusty-unit search \
+		--crate crates/engine/examples/toy --output "$$run_root/result" --seed 42 --samples 64 && \
+	printf 'Result: %s\n' "$$run_root/result/summary.json"
 
 driver:
 	cargo build --locked -p rusty-unit-driver

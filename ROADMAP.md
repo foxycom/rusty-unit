@@ -1,7 +1,7 @@
 # RustyUnit modernization
 
 Work in small, independently verifiable milestones. Preserve the 2022 compiler
-implementation and the Java implementation as references. The active development
+implementation and the Java implementation under `legacy/` as references. The active development
 workspace is the root `Cargo.toml`; do not reconnect Java as a production runtime.
 
 ## Accepted direction: native Rust engine
@@ -17,12 +17,13 @@ Target architecture:
   distance arithmetic, trace parsing, and fitness; no compiler-internal APIs.
 - `rusty-unit-driver` (`compiler/driver`): the only consumer of `rustc_private`;
   compiler callbacks, HIR/MIR adaptation, and instrumentation.
-- `rusty-unit-engine` (planned): CLI, typed test cases, generation/search, Cargo
+- `rusty-unit-engine` (`crates/engine`): CLI, generation/search, Cargo
   execution, archives and result management. Keep compiler execution in a separate
   process and retain versioned interchange data for reproducibility/debugging.
 
-The engine does not exist yet. Do not equate the current smoke generator with a
-production random-search or DynaMOSA implementation.
+The engine now has a restricted batch random-search baseline for crate-root free
+functions with i32 parameters. It is not a DynaMOSA implementation or a complete
+replacement for the old generator's typed test-case model.
 
 ## Compiler pipeline
 
@@ -39,13 +40,15 @@ production random-search or DynaMOSA implementation.
 
 - [x] Extract the compiler-independent core without changing behavior or formats.
 - [x] Root workspace, shared dependency resolution, same modern nightly, and CI/editor setup.
-- [ ] Rust CLI and execution layer for free functions with i32 parameters.
-- [ ] Seeded, budget-limited random search with a coverage archive and saved tests.
+- [x] Rust CLI and execution layer for crate-root free functions with i32 parameters.
+- [x] Seeded, sample-budget-limited batch random search with a coverage archive and saved tests.
 - [ ] Typed test-case IR: structs, methods, references, ownership and generics.
 - [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
 
-Preserve Java sources and useful reference tests until the corresponding Rust
-functionality is verified. Do not delete the old implementation during extraction.
+Java and old compiler references are isolated under `legacy/`, never loaded by
+the active workspace. Root make targets build Rust only; the obsolete upstream
+compiler submodule and abandoned writer have been removed. Retire remaining
+reference components as their rules are captured by modern tests; see `legacy/README.md`.
 
 ## Deferred decision: serverless experiment storage
 

@@ -87,7 +87,7 @@ fn compiler_args() -> Result<Vec<String>, String> {
         if Path::new(sysroot.trim()) != Path::new(env!("RUSTY_UNIT_SYSROOT")) {
             return Err(format!(
                 "compiler toolchain mismatch: this driver requires the toolchain at {}. \
-                 Run Cargo with the nightly pinned in compiler/driver/rust-toolchain.toml",
+                 Run Cargo with the nightly pinned in the root rust-toolchain.toml",
                 env!("RUSTY_UNIT_SYSROOT")
             ));
         }

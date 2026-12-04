@@ -48,6 +48,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-unit-engine"
+version = "0.1.0"
+dependencies = [
+ "rusty-unit-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"

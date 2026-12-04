@@ -5,10 +5,9 @@ through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, an
 experimental normal-flow block instrumentation for a small subset of Rust.
 The execution-feedback smoke test uses a tiny test-only generator. Initial i32
 comparison distances and branch-goal fitness are available; the original Java
-search loop remains as a reference. A native Rust engine is planned instead of
-reconnecting the Java runtime.
-The original compiler implementation and its 2022 toolchain remain in the parent
-directory as a reference.
+search loop remains as a reference under `legacy/java`. The native Rust engine
+now provides an initial limited random-search baseline.
+The original compiler and its old toolchain are isolated under `legacy/compiler`.
 
 ## Build and verify
 
@@ -31,14 +30,13 @@ cargo test --locked --workspace
 cargo fmt --all --check
 ```
 
-The local toolchain file selects the dated nightly and requests `rustc-dev`,
+The root toolchain file selects the dated nightly and requests `rustc-dev`,
 `llvm-tools`, and `rustfmt`. Cargo downloads Serde and serde_json on first build;
 their resolved versions are recorded in the root workspace lockfile. Shared
 models, reports, graph algorithms, distances and fitness live in `../../crates/core`
 without compiler dependencies. The workspace preserves `compiler/driver/target`
-as its shared build-output directory. The nested toolchain selector overrides
-the legacy parent's selector and must match the root toolchain file; both name
-the same installed compiler, not two different compiler versions.
+as its shared build-output directory. The root toolchain selector is the only
+selector for active code; historical selectors stay in excluded reference folders.
 No Rust source checkout,
 Java runtime, or database is needed. Tests compile small fixtures in temporary
 working copies, including paths with spaces and a local dependency crate.
@@ -51,11 +49,9 @@ Cargo/rustc queries. `rust-analyzer.rustc.source = "discover"` enables discovery
 of compiler sources installed with `rustc-dev`; `rust-src` supplies the standard
 library sources and is included in our toolchain file.
 
-Without this configuration, automatic discovery selects the parent legacy
-`compiler/Cargo.toml`. Its own toolchain file still pins `nightly-2022-04-01`;
-rust-analyzer deliberately does not install that missing toolchain automatically.
-The resulting metadata/cfg/data-layout errors are not errors in the new HIR code.
-The old compiler is kept as a reference and intentionally not linked in the editor.
+The old parent manifest and its 2022 selector have moved to `legacy/compiler`.
+They no longer shadow active code or trigger old-toolchain discovery here.
+The old compiler is a reference only and intentionally not linked in the editor.
 After changing settings, run **rust-analyzer: Restart server** if needed.
 
 See the official [linked-projects configuration](https://rust-analyzer.github.io/book/configuration.html#rust-analyzerlinkedprojects)

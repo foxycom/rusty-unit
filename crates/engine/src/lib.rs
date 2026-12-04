@@ -1,0 +1,622 @@
+//! Initial native random-search pipeline. No Java, database or rustc_private.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+type Result<T> = std::result::Result<T, String>;
+
+pub struct Config {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub driver: PathBuf,
+    pub seed: u64,
+    pub samples: usize,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: u64,
+    pub function: String,
+    pub arguments: Vec<i32>,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub schema_version: u32,
+    pub algorithm: &'static str,
+    pub seed: u64,
+    pub toolchain: String,
+    pub candidates: Vec<Candidate>,
+    pub archive: Vec<Candidate>,
+    pub passed: usize,
+    pub failed: usize,
+    pub covered_blocks: usize,
+    pub total_blocks: usize,
+    pub skipped: Vec<String>,
+}
+
+struct Callable {
+    name: String,
+    source: PathBuf,
+    arity: usize,
+}
+
+/// SplitMix64 with a fixed algorithm; seed zero is valid.
+pub struct Random(u64);
+impl Random {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    pub fn i32(&mut self) -> i32 {
+        let value = self.next();
+        if value & 1 == 0 {
+            [i32::MIN, -1, 0, 1, i32::MAX][((value >> 1) % 5) as usize]
+        } else {
+            (value >> 32) as i32
+        }
+    }
+}
+
+pub fn toolchain() -> &'static str {
+    include_str!("../../../rust-toolchain.toml")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("channel = \"")
+                .and_then(|v| v.strip_suffix('"'))
+        })
+        .expect("workspace toolchain must have a quoted channel")
+}
+
+pub fn search(config: Config) -> Result<Summary> {
+    if !(1..=10000).contains(&config.samples) || !(1..=3600).contains(&config.timeout_seconds) {
+        return Err("samples must be 1..10000 and timeout-seconds 1..3600".into());
+    }
+    let input = config.input.canonicalize().map_err(|e| e.to_string())?;
+    let driver = config
+        .driver
+        .canonicalize()
+        .map_err(|e| format!("driver not found: {e}"))?;
+    // Resolve the parent before reserving a new output directory. Never overwrite
+    // an existing run, and never copy into the source tree recursively.
+    let output_name = config
+        .output
+        .file_name()
+        .ok_or("invalid output directory")?;
+    let parent = config
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let output = parent.join(output_name);
+    if output.starts_with(&input) {
+        return Err("output must be outside the input crate".into());
+    }
+    fs::create_dir(&output).map_err(|e| format!("output must be a new directory: {e}"))?;
+    let work = output.join("crate");
+    copy_tree(&input, &work)?;
+    let mut runner = Runner {
+        root: work.clone(),
+        output: output.clone(),
+        driver,
+        timeout: Duration::from_secs(config.timeout_seconds),
+        stage: 0,
+    };
+    // Isolate the copy even if it is placed beneath another Cargo workspace.
+    let manifest = fs::read_to_string(work.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    if !manifest
+        .lines()
+        .any(|line| line.trim().starts_with("[workspace"))
+    {
+        fs::write(
+            work.join("Cargo.toml"),
+            format!("{manifest}\n[workspace]\n"),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    fs::write(
+        work.join("rust-toolchain.toml"),
+        include_str!("../../../rust-toolchain.toml"),
+    )
+    .map_err(|e| e.to_string())?;
+    runner.run(
+        "metadata",
+        &[
+            "metadata",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ],
+        &[],
+    )?;
+    let metadata: Value = read_json(&output.join("metadata.stdout"))?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("invalid Cargo metadata")?;
+    if packages.len() != 1
+        || !packages[0]["dependencies"]
+            .as_array()
+            .ok_or("invalid dependencies")?
+            .is_empty()
+        || packages[0]["features"]
+            .as_object()
+            .is_some_and(|f| !f.is_empty())
+    {
+        return Err(
+            "initial engine supports one dependency-free package without Cargo features".into(),
+        );
+    }
+    let targets = packages[0]["targets"].as_array().ok_or("invalid targets")?;
+    if targets.iter().any(|t| {
+        t["kind"]
+            .as_array()
+            .is_some_and(|k| k.iter().any(|v| v == "custom-build" || v == "proc-macro"))
+    }) {
+        return Err("build scripts and proc-macro crates are not supported".into());
+    }
+    let library = targets
+        .iter()
+        .find(|t| {
+            t["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|v| v == "lib"))
+        })
+        .ok_or("library target required")?;
+    let crate_name = library["name"]
+        .as_str()
+        .ok_or("missing crate name")?
+        .to_owned();
+    let library_source = PathBuf::from(
+        library["src_path"]
+            .as_str()
+            .ok_or("missing library source")?,
+    )
+    .canonicalize()
+    .map_err(|e| e.to_string())?;
+    if !library_source.starts_with(&work) {
+        return Err("library source must be inside the crate copy".into());
+    }
+    let hir_path = output.join("hir.json");
+    let mir_path = output.join("mir.json");
+    runner.run(
+        "analysis",
+        &["check", "--offline", "--lib"],
+        &[
+            ("RU_CRATE_NAME", crate_name.clone()),
+            ("RU_HIR_OUTPUT", hir_path.display().to_string()),
+            ("RU_MIR_OUTPUT", mir_path.display().to_string()),
+        ],
+    )?;
+    let hir: Value = read_json(&hir_path)?;
+    let mir: Analysis = read_json(&mir_path)?;
+    if mir.schema_version != 1 || mir.name != crate_name {
+        return Err("incompatible MIR analysis".into());
+    }
+    let mut functions = Vec::new();
+    let mut skipped = Vec::new();
+    for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
+        let Some(function) = callable.get("Function") else {
+            continue;
+        };
+        let name = function["name"].as_str().ok_or("invalid function name")?;
+        let params = function["params"]
+            .as_array()
+            .ok_or("invalid function parameters")?;
+        let Some(body) = mir.functions.iter().find(|f| f.name == name) else {
+            continue;
+        };
+        if !params
+            .iter()
+            .all(|p| p["ty"] == json!({"Prim":{"Int":"I32"}}))
+            || body.control_dependence.status != "complete"
+            || name.contains("::")
+            || name.split("::").any(|part| !identifier(part))
+        {
+            skipped.push(name.to_owned());
+            continue;
+        }
+        let source = PathBuf::from(
+            function["src_file_path"]
+                .as_str()
+                .ok_or("invalid source path")?,
+        )
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+        if !source.starts_with(&work) {
+            return Err("analysis source is outside the crate copy".into());
+        }
+        functions.push(Callable {
+            name: name.into(),
+            source,
+            arity: params.len(),
+        });
+    }
+    if functions.is_empty() {
+        return Err("no supported free functions with i32 parameters".into());
+    }
+    functions.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut originals = BTreeMap::new();
+    for source in functions.iter().map(|f| &f.source).chain([&library_source]) {
+        let content = fs::read_to_string(source).map_err(|e| e.to_string())?;
+        if content.contains("mod rusty_monitor") || content.contains("mod rusty_tests") {
+            return Err("reserved module rusty_monitor or rusty_tests already exists".into());
+        }
+        originals.insert(source.clone(), content);
+    }
+    let runtime_dir = library_source.parent().ok_or("missing source directory")?;
+    for (name, text) in [
+        (
+            "rusty_monitor.rs",
+            include_str!("../../../compiler/driver/runtime/monitor.rs"),
+        ),
+        (
+            "branch_distance.rs",
+            include_str!("../../core/src/distance.rs"),
+        ),
+    ] {
+        let file = runtime_dir.join(name);
+        if file.exists() {
+            return Err(format!(
+                "reserved runtime file already exists: {}",
+                file.display()
+            ));
+        }
+        fs::write(file, text).map_err(|e| e.to_string())?;
+    }
+    let mut random = Random::new(config.seed);
+    let candidates: Vec<_> = (0..config.samples)
+        .map(|index| {
+            let f = &functions[index % functions.len()];
+            Candidate {
+                id: index as u64 + 1,
+                function: f.name.clone(),
+                arguments: (0..f.arity).map(|_| random.i32()).collect(),
+                source: f
+                    .source
+                    .strip_prefix(&work)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            }
+        })
+        .collect();
+    write_tests(&originals, &library_source, &work, &candidates, true)?;
+    let trace = output.join("traces.txt");
+    let status = runner.execute(
+        "execution",
+        &[
+            "test",
+            "--offline",
+            "--lib",
+            "--",
+            "rusty_tests::case_",
+            "--format=json",
+            "-Z",
+            "unstable-options",
+            "--test-threads=1",
+        ],
+        &[
+            ("RU_CRATE_NAME", crate_name.clone()),
+            ("RU_INSTRUMENT", "1".into()),
+            ("RU_TRACE_FILE", trace.display().to_string()),
+        ],
+    )?;
+    let results = test_results(&output.join("execution.stdout"))?;
+    if !results
+        .keys()
+        .copied()
+        .eq(candidates.iter().map(|case| case.id))
+        || (!status.success() && results.values().all(|ok| *ok))
+    {
+        return Err(
+            "compilation/execution failed or test feedback is incomplete; inspect execution logs"
+                .into(),
+        );
+    }
+    let diagnostics =
+        fs::read_to_string(output.join("execution.stderr")).map_err(|e| e.to_string())?;
+    if diagnostics.contains("rusty_monitor: cannot") {
+        return Err(
+            "runtime monitor reported incomplete feedback; inspect execution.stderr".into(),
+        );
+    }
+    let traces = fs::read_to_string(&trace).map_err(|e| format!("trace feedback missing: {e}"))?;
+    let feedback = parse_trace(&traces)?;
+    let selected: BTreeSet<_> = functions.iter().map(|f| f.name.as_str()).collect();
+    let objectives: BTreeSet<_> = mir
+        .functions
+        .iter()
+        .filter(|f| selected.contains(f.name.as_str()))
+        .flat_map(|f| {
+            f.control_dependence
+                .reachable_blocks
+                .iter()
+                .map(move |block| (f.trace_id, *block))
+        })
+        .collect();
+    let mut covered = BTreeSet::new();
+    let mut archive = Vec::new();
+    for candidate in &candidates {
+        if !results[&candidate.id] {
+            continue;
+        }
+        let test = feedback
+            .get(&candidate.id)
+            .ok_or("passing test has no execution feedback")?;
+        for (id, visited) in &test.visited {
+            if let Some(model) = mir.functions.iter().find(|f| f.trace_id == *id) {
+                if visited.iter().any(|block| *block >= model.blocks.len()) {
+                    return Err("trace block identities do not match the analysis".into());
+                }
+            }
+        }
+        let body = mir
+            .functions
+            .iter()
+            .find(|f| f.name == candidate.function)
+            .unwrap();
+        if !test
+            .visited
+            .get(&body.trace_id)
+            .is_some_and(|v| v.contains(&body.entry))
+        {
+            return Err("test did not enter its expected instrumented function".into());
+        }
+        let visited: BTreeSet<_> = test
+            .visited
+            .iter()
+            .flat_map(|(id, blocks)| blocks.iter().map(move |block| (*id, *block)))
+            .filter(|goal| objectives.contains(goal))
+            .collect();
+        if visited.iter().any(|goal| !covered.contains(goal)) {
+            covered.extend(visited);
+            archive.push(candidate.clone());
+        }
+    }
+    write_tests(&originals, &library_source, &work, &archive, false)?;
+    // These files were exclusively created by this run after collision checks.
+    fs::remove_file(runtime_dir.join("rusty_monitor.rs")).map_err(|e| e.to_string())?;
+    fs::remove_file(runtime_dir.join("branch_distance.rs")).map_err(|e| e.to_string())?;
+    runner.run(
+        "verification",
+        &["test", "--offline", "--lib", "--", "rusty_tests::case_"],
+        &[],
+    )?;
+    let passed = results.values().filter(|ok| **ok).count();
+    let summary = Summary {
+        schema_version: 1,
+        algorithm: "random-search",
+        seed: config.seed,
+        toolchain: toolchain().into(),
+        candidates,
+        archive,
+        passed,
+        failed: results.len() - passed,
+        covered_blocks: covered.len(),
+        total_blocks: objectives.len(),
+        skipped,
+    };
+    fs::write(
+        output.join("summary.json"),
+        serde_json::to_vec_pretty(&summary).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(summary)
+}
+
+fn identifier(text: &str) -> bool {
+    let text = text.strip_prefix("r#").unwrap_or(text);
+    !text.is_empty()
+        && text
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
+}
+
+fn write_tests(
+    originals: &BTreeMap<PathBuf, String>,
+    library: &Path,
+    root: &Path,
+    cases: &[Candidate],
+    instrumented: bool,
+) -> Result<()> {
+    for (file, original) in originals {
+        let mut text = original.clone();
+        if file == library && instrumented {
+            text.push_str("\npub mod rusty_monitor;\n");
+        }
+        let local: Vec<_> = cases
+            .iter()
+            .filter(|case| root.join(&case.source) == *file)
+            .collect();
+        if !local.is_empty() {
+            text.push_str("\n#[cfg(test)] mod rusty_tests {\n");
+            for case in local {
+                text.push_str(&format!("#[test] fn case_{}() {{", case.id));
+                if instrumented {
+                    text.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
+                }
+                let args = case
+                    .arguments
+                    .iter()
+                    .map(|v| format!("{v}_i32"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                text.push_str(&format!("let _ = crate::{}({args}); }}\n", case.function));
+            }
+            text.push_str("}\n");
+        }
+        fs::write(file, text).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if ["target", ".git", ".vscode"]
+            .iter()
+            .any(|name| entry.file_name() == *name)
+        {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            return Err("symlinks are not supported in the initial crate copier".into());
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), to.join(entry.file_name())).map_err(|e| e.to_string())?;
+        } else {
+            return Err("special files are not supported".into());
+        }
+    }
+    Ok(())
+}
+
+fn test_results(path: &Path) -> Result<BTreeMap<u64, bool>> {
+    let mut results = BTreeMap::new();
+    for line in fs::read_to_string(path).map_err(|e| e.to_string())?.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["type"] != "test" {
+            continue;
+        }
+        let Some(name) = value["name"].as_str() else {
+            continue;
+        };
+        let Some(id) = name
+            .rsplit("::case_")
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        match value["event"].as_str() {
+            Some("ok") => {
+                results.insert(id, true);
+            }
+            Some("failed") => {
+                results.insert(id, false);
+            }
+            _ => {}
+        }
+    }
+    Ok(results)
+}
+
+struct Runner {
+    root: PathBuf,
+    output: PathBuf,
+    driver: PathBuf,
+    timeout: Duration,
+    stage: usize,
+}
+impl Runner {
+    fn run(&mut self, label: &str, args: &[&str], env: &[(&str, String)]) -> Result<()> {
+        if self.execute(label, args, env)?.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{label} failed; inspect {}",
+                self.output.join(format!("{label}.stderr")).display()
+            ))
+        }
+    }
+    fn execute(
+        &mut self,
+        label: &str,
+        args: &[&str],
+        env: &[(&str, String)],
+    ) -> Result<ExitStatus> {
+        self.stage += 1;
+        let mut command = Command::new("cargo");
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env("RUSTUP_TOOLCHAIN", toolchain())
+            .env(
+                "CARGO_TARGET_DIR",
+                self.output.join(format!("target-{}", self.stage)),
+            )
+            .env("RUSTC_WRAPPER", &self.driver)
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env_remove("RUSTC")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RU_HIR_OUTPUT")
+            .env_remove("RU_HIR_REPORT")
+            .env_remove("RU_MIR_OUTPUT")
+            .env_remove("RU_INSTRUMENT")
+            .env_remove("RU_CRATE_NAME")
+            .env_remove("RU_TRACE_FILE")
+            .stdout(Stdio::from(
+                File::create(self.output.join(format!("{label}.stdout")))
+                    .map_err(|e| e.to_string())?,
+            ))
+            .stderr(Stdio::from(
+                File::create(self.output.join(format!("{label}.stderr")))
+                    .map_err(|e| e.to_string())?,
+            ));
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(not(unix))]
+        return Err("process-group timeouts currently require macOS or Linux".into());
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                return Ok(status);
+            }
+            if started.elapsed() >= self.timeout {
+                #[cfg(unix)]
+                unsafe {
+                    unsafe extern "C" {
+                        fn kill(pid: i32, signal: i32) -> i32;
+                    }
+                    // This group was created exclusively for this child, never a user shell.
+                    kill(-(child.id() as i32), 9);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{label} exceeded its process timeout; run retained at {}",
+                    self.output.display()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

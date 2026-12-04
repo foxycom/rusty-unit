@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/core", "compiler/driver"]
-exclude = ["compiler", "compiler/writer", "evaluation/*", "tools/*"]
+members = ["crates/core", "crates/engine", "compiler/driver"]
+exclude = ["legacy/*", "evaluation/*", "tools/*"]
 resolver = "3"
 
 [workspace.package]

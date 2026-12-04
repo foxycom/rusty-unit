@@ -1,3 +1,7 @@
+# Modern Cargo artifacts and experiment runs.
+/target/
+/compiler/driver/target/
+
 # Private thesis documents, including their historical locations.
 /publishing/
 /latex/

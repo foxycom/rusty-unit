@@ -2,6 +2,14 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "RustyUnit: native search example",
+      "type": "shell",
+      "command": "make",
+      "args": ["search-example"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": ["$rustc"]
+    },
+    {
       "label": "RustyUnit: test core",
       "type": "shell",
       "command": "make",
@@ -19,10 +27,10 @@
       "problemMatcher": ["$rustc"]
     },
     {
-      "label": "RustyUnit: build driver",
+      "label": "RustyUnit: build workspace",
       "type": "shell",
       "command": "make",
-      "args": ["driver"],
+      "args": ["build"],
       "options": {"cwd": "${workspaceFolder}"},
       "group": {"kind": "build", "isDefault": true},
       "problemMatcher": ["$rustc"]

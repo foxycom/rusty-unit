@@ -1,7 +1,7 @@
 # RustyUnit core
 
 Compiler-independent building blocks shared by the compiler driver and the
-planned native Rust engine:
+native Rust engine:
 
 - HIR/MIR interchange models and human-readable HIR reports.
 - Control-dependence graph analysis.

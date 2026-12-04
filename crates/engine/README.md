@@ -1,0 +1,62 @@
+# Native Rust engine — initial random-search milestone
+
+Build all active components from the repository root with `make build`, or build
+the CLI and its companion driver with `make engine`. No Java, Gradle, Redis or
+PostgreSQL is needed. The root nightly selector applies to every active package.
+
+```sh
+make search-example
+```
+
+Each example run gets a new directory and prints the path to its `summary.json`.
+To run explicitly:
+
+```sh
+compiler/driver/target/debug/rusty-unit search \
+  --crate /absolute/path/to/library \
+  --output /existing/parent/new-run-directory \
+  --seed 42 --samples 64 --timeout-seconds 120
+```
+
+The driver defaults to the `rusty-unit-driver` binary next to the CLI. Override it
+with `--driver PATH` when necessary. Output must be a new directory outside the
+source crate; neither existing runs nor original source files are overwritten.
+
+## Scope
+
+The first engine supports a single standalone, dependency-free library without
+Cargo features, build scripts, symlinks or special files. It generates calls to
+crate-root free functions with zero or more `i32` arguments. Nested functions,
+other parameter types and statically detected nonterminating regions are skipped.
+The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
+Methods, ownership-aware multi-statement tests, mutation and DynaMOSA remain future
+milestones, not hidden behind this random-search command.
+
+Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
+Functions are selected round-robin in sorted-name order. Each argument is sampled
+from either full-range `i32` values or the pool MIN/-1/0/1/MAX. This is a bounded,
+batch random-search baseline, not a coverage-guided evolutionary algorithm.
+`--samples` is a hard candidate budget (1..10000); the process timeout (1..3600
+seconds) applies separately to each Cargo stage. On macOS/Linux, timeouts terminate
+the entire stage process group, including test executables. This executes real
+crate code and is not a security sandbox. Windows execution is not supported yet.
+
+## Run directory
+
+- `hir.json`, `mir.json`: fresh analysis of the unmodified copy.
+- `traces.txt`: actual execution feedback for generated test IDs.
+- `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
+  covered/total normal-flow blocks and skipped functions. No fabricated coverage.
+- `crate/`: the runnable library copy containing only archived passing tests at the
+  end of a successful run. The archive is verified again without instrumentation.
+  The temporary monitor module and its two runtime files are removed from this
+  final copy, leaving ordinary Rust tests without runtime-helper calls.
+- Stage `.stdout`/`.stderr` logs and separate Cargo target directories. Failed or
+  timed-out runs are retained with logs instead of being mistaken for success.
+
+The archive retains a passing test only if it adds a normal-flow block objective.
+Tests that panic are reported but not archived or counted as passing-test coverage.
+Generated tests exercise executions; they do not infer correctness assertions or
+automatically assert that observed behavior is the intended behavior. The result
+format is a local first implementation, not a decision about final experiment
+storage. PostgreSQL/Redis replacement is still a separate roadmap decision.

@@ -23,9 +23,7 @@ jobs:
         run: rustup show active-toolchain
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Check shared nightly selectors
-        run: cmp rust-toolchain.toml compiler/driver/rust-toolchain.toml
-      - name: Build driver
-        run: cargo build --locked -p rusty-unit-driver
-      - name: Run smoke tests
+      - name: Build workspace
+        run: cargo build --locked --workspace
+      - name: Run workspace tests
         run: cargo test --locked --workspace
