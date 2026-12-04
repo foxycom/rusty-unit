@@ -8,13 +8,19 @@ extern crate rustc_middle;
 extern crate rustc_span;
 
 mod hir;
-mod model;
+mod instrument;
+mod mir;
+mod output;
+
+use rusty_unit_driver::{model, report};
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 struct CompilerCallbacks {
     hir: Option<hir::Options>,
+    mir: Option<mir::Options>,
+    instrument: Option<String>,
     error: Option<String>,
 }
 
@@ -23,6 +29,9 @@ impl rustc_driver::Callbacks for CompilerCallbacks {
         // Change only the fallback. rustc still parses explicit --sysroot options,
         // including options in response files, and handles all other flags itself.
         config.opts.sysroot.default = env!("RUSTY_UNIT_SYSROOT").into();
+        if let Some(target) = &self.instrument {
+            instrument::configure(config, target);
+        }
     }
 
     fn after_analysis<'tcx>(
@@ -31,6 +40,16 @@ impl rustc_driver::Callbacks for CompilerCallbacks {
         tcx: rustc_middle::ty::TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
         if let Some(options) = &self.hir {
+            if !tcx.sess.opts.test
+                && tcx.crate_name(rustc_span::def_id::LOCAL_CRATE).as_str() == options.crate_name
+            {
+                if let Err(error) = options.write(tcx) {
+                    self.error = Some(error);
+                    return rustc_driver::Compilation::Stop;
+                }
+            }
+        }
+        if let Some(options) = &self.mir {
             if !tcx.sess.opts.test
                 && tcx.crate_name(rustc_span::def_id::LOCAL_CRATE).as_str() == options.crate_name
             {
@@ -77,6 +96,20 @@ fn compiler_args() -> Result<Vec<String>, String> {
 }
 
 fn main() -> ExitCode {
+    let instrument = match instrument::from_env() {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("rusty-unit-driver: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mir = match mir::Options::from_env() {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("rusty-unit-driver: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let hir = match hir::Options::from_env() {
         Ok(options) => options,
         Err(error) => {
@@ -93,10 +126,15 @@ fn main() -> ExitCode {
     };
 
     rustc_driver::catch_with_exit_code(|| {
-        let mut callbacks = CompilerCallbacks { hir, error: None };
+        let mut callbacks = CompilerCallbacks {
+            instrument,
+            hir,
+            mir,
+            error: None,
+        };
         rustc_driver::compiler_entrypoint(&args, &mut callbacks);
         if let Some(error) = callbacks.error {
-            eprintln!("rusty-unit-driver: HIR: {error}");
+            eprintln!("rusty-unit-driver: analysis: {error}");
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS

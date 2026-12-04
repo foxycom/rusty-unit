@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -60,6 +61,9 @@ impl ScratchCrate {
             .env("CARGO_TARGET_DIR", self.0.join("target"))
             .env("RUSTFLAGS", FLAGS)
             .env_remove("RU_HIR_OUTPUT")
+            .env_remove("RU_HIR_REPORT")
+            .env_remove("RU_MIR_OUTPUT")
+            .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
             .env_remove("CARGO_ENCODED_RUSTFLAGS");
         command
@@ -90,6 +94,9 @@ fn driver() -> Command {
     // runtime search path in a driver started directly by a user.
     command
         .env_remove("RU_HIR_OUTPUT")
+        .env_remove("RU_HIR_REPORT")
+        .env_remove("RU_MIR_OUTPUT")
+        .env_remove("RU_INSTRUMENT")
         .env_remove("RU_CRATE_NAME")
         .env_remove("LD_LIBRARY_PATH")
         .env_remove("DYLD_LIBRARY_PATH")
@@ -278,6 +285,249 @@ fn hir_export_matches_legacy_json_and_overwrites_previous_output() {
         first,
         fs::read(scratch.0.join("analysis/hir.json")).unwrap()
     );
+}
+
+#[test]
+fn human_report_is_derived_from_the_same_hir_model() {
+    let scratch = ScratchCrate::hir();
+    let path = scratch.0.join("analysis/hir.txt");
+    successful(
+        hir_driver(&scratch)
+            .env("RU_HIR_REPORT", &path)
+            .output()
+            .unwrap(),
+    );
+    assert_hir_contract(&scratch);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        include_str!("fixtures/hir/expected.txt")
+    );
+    fs::remove_file(scratch.0.join("analysis/hir.json")).unwrap();
+    successful(
+        hir_driver(&scratch)
+            .env_remove("RU_HIR_OUTPUT")
+            .env("RU_HIR_REPORT", &path)
+            .output()
+            .unwrap(),
+    );
+    assert!(!scratch.0.join("analysis/hir.json").exists());
+}
+
+#[test]
+fn mir_export_preserves_cfg_edges_and_marks_cdg_limits() {
+    let scratch = ScratchCrate::fixture("mir", &["Cargo.toml", "src/lib.rs"]);
+    let path = scratch.0.join("analysis/mir.json");
+    successful(
+        driver()
+            .current_dir(&scratch.0)
+            .env("RU_CRATE_NAME", "mir_fixture")
+            .env("RU_MIR_OUTPUT", &path)
+            .args([
+                "--crate-name=mir_fixture",
+                "--crate-type=lib",
+                "--edition=2024",
+                "--emit=metadata",
+                "src/lib.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let analysis: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(analysis["mir_stage"], "optimized_mir");
+    let functions = analysis["functions"].as_array().unwrap();
+    assert_eq!(functions.len(), 7);
+    let function = |name| {
+        functions
+            .iter()
+            .find(|function| function["name"] == name)
+            .unwrap()
+    };
+    for function in functions {
+        let count = function["blocks"].as_array().unwrap().len() as u64;
+        for edge in function["edges"].as_array().unwrap() {
+            assert!(edge["from"].as_u64().unwrap() < count);
+            assert!(edge["to"].as_u64().unwrap() < count);
+        }
+    }
+    assert!(
+        !function("branch")["control_dependence"]["edges"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let choices = function("choose")["edges"].as_array().unwrap();
+    assert!(choices.iter().any(|edge| edge["label"] == "otherwise"));
+    assert!(
+        function("loop_sum")["control_dependence"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["controller"] == edge["dependent"])
+    );
+    assert!(
+        function("divide")["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|block| block["terminator_kind"] == "Assert")
+    );
+    let cleanup = function("cleanup");
+    assert!(
+        cleanup["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "unwind")
+    );
+    for node in cleanup["control_dependence"]["reachable_blocks"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(
+            cleanup["blocks"][node.as_u64().unwrap() as usize]["is_cleanup"],
+            false
+        );
+    }
+    for name in ["forever", "partial"] {
+        assert_eq!(
+            function(name)["control_dependence"]["status"],
+            "unavailable_nonterminating_region"
+        );
+    }
+}
+
+#[test]
+fn generated_smoke_tests_receive_real_mir_coverage_feedback() {
+    let scratch = ScratchCrate::new();
+    let crate_name = "rusty_unit_driver_smoke";
+    // Analyze the unmodified library. Keep the two Cargo target directories
+    // separate so Cargo cannot reuse a non-instrumented artifact later.
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("RU_CRATE_NAME", crate_name)
+            .env("RU_HIR_OUTPUT", scratch.0.join("hir.json"))
+            .env("RU_MIR_OUTPUT", scratch.0.join("mir.json"))
+            .args(["check", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let hir: serde_json::Value =
+        serde_json::from_slice(&fs::read(scratch.0.join("hir.json")).unwrap()).unwrap();
+    let callable = hir["callables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|value| value.get("Function"))
+        .unwrap();
+    assert_eq!(
+        callable["params"][0]["ty"],
+        serde_json::json!({"Prim": {"Int": "I32"}})
+    );
+    let name = callable["name"].as_str().unwrap();
+    let mir: serde_json::Value =
+        serde_json::from_slice(&fs::read(scratch.0.join("mir.json")).unwrap()).unwrap();
+    let function = mir["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| value["name"] == name)
+        .unwrap();
+    let function_id = function["trace_id"].as_u64().unwrap();
+    let expected: BTreeSet<_> = function["control_dependence"]["reachable_blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_u64().unwrap())
+        .collect();
+
+    // A deliberately tiny test-only generator, not a replacement for DynaMOSA.
+    // Its callable and parameter type come from HIR; its i32 boundary pool is
+    // fixed. Actual instrumented execution determines the observed coverage.
+    let mut source = fs::read_to_string(scratch.0.join("src/lib.rs")).unwrap();
+    source.push_str("\npub mod rusty_monitor;\n#[cfg(test)] mod rusty_tests {\n");
+    for (index, value) in [-1, 0, 1].iter().enumerate() {
+        source.push_str(&format!(
+            "#[test] fn generated_{index}() {{ super::rusty_monitor::set_test_id({}); let _ = super::{name}({value}); }}\n",
+            index + 1));
+    }
+    source.push_str("}\n");
+    fs::write(scratch.0.join("src/lib.rs"), source).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/monitor.rs"),
+        scratch.0.join("src/rusty_monitor.rs"),
+    )
+    .unwrap();
+    let trace = scratch.0.join("traces.txt");
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("CARGO_TARGET_DIR", scratch.0.join("instrumented-target"))
+            .env("RU_CRATE_NAME", crate_name)
+            .env("RU_INSTRUMENT", "1")
+            .env("RU_TRACE_FILE", &trace)
+            .args(["test", "--offline", "--lib", "--", "--test-threads=1"])
+            .output()
+            .unwrap(),
+    );
+    let mut visited = BTreeSet::new();
+    let mut per_test: [BTreeSet<u64>; 3] = Default::default();
+    for line in fs::read_to_string(trace).unwrap().lines() {
+        let fields: Vec<u64> = line
+            .split_whitespace()
+            .map(|field| field.parse().unwrap())
+            .collect();
+        assert_eq!(fields.len(), 3);
+        let (test, function, block) = (fields[0], fields[1], fields[2]);
+        if function == function_id && (1..=3).contains(&test) {
+            visited.insert(block);
+            per_test[test as usize - 1].insert(block);
+        }
+    }
+    assert_eq!(
+        visited, expected,
+        "the generated boundary tests must cover all normal-flow blocks"
+    );
+    assert!(per_test.iter().all(|visited| !visited.is_empty()));
+    assert_ne!(
+        per_test[0], per_test[2],
+        "different branches must produce different traces"
+    );
+    println!(
+        "Smoke feedback: 3 generated tests; {}/{} normal-flow blocks covered",
+        visited.len(),
+        expected.len()
+    );
+}
+
+#[test]
+fn instrumentation_rejects_missing_runtime_and_mixed_analysis() {
+    let scratch = ScratchCrate::new();
+    let output = driver()
+        .current_dir(&scratch.0)
+        .env("RU_INSTRUMENT", "1")
+        .env("RU_CRATE_NAME", "smoke")
+        .args([
+            "--crate-name=smoke",
+            "--crate-type=lib",
+            "--edition=2024",
+            "src/lib.rs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires the supplied runtime"));
+    let output = driver()
+        .arg("--version")
+        .env("RU_INSTRUMENT", "1")
+        .env("RU_CRATE_NAME", "smoke")
+        .env("RU_MIR_OUTPUT", scratch.0.join("mir.json"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("separate builds"));
 }
 
 #[test]

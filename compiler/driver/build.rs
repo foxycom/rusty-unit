@@ -22,6 +22,16 @@ fn main() {
         Path::new(&rustc).display()
     );
 
+    let version = Command::new(&rustc)
+        .arg("--version")
+        .output()
+        .expect("could not query rustc version");
+    assert!(version.status.success());
+    println!(
+        "cargo:rustc-env=RUSTY_UNIT_RUSTC_VERSION={}",
+        String::from_utf8(version.stdout).unwrap().trim()
+    );
+
     // Let the binary find librustc_driver even outside `cargo run`. The driver
     // remains tied to the exact toolchain used to build it.
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();

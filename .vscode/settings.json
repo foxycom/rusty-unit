@@ -1,0 +1,7 @@
+{
+  "rust-analyzer.linkedProjects": ["compiler/driver/Cargo.toml"],
+  "rust-analyzer.rustc.source": "discover",
+  "rust-analyzer.cargo.extraEnv": {
+    "RUSTUP_TOOLCHAIN": "nightly-2026-12-04"
+  }
+}

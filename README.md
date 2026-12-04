@@ -7,8 +7,11 @@
 The modern compiler driver lives in
 [`compiler/driver`](compiler/driver/README.md), pinned to `nightly-2026-12-04`.
 It runs the compiler in-process and optionally exports HIR information for simple
-functions and named structs in the original Java-compatible JSON format.
-MIR analysis, instrumentation, and end-to-end test generation are not yet ported.
+functions and named structs in the original Java-compatible JSON format, plus a
+readable summary. It also exports optimized MIR control flow and control
+dependencies, and provides experimental opt-in block instrumentation.
+The original Java search loop and branch-distance instrumentation are not yet
+ported; the feedback example uses a tiny test-only boundary-value generator.
 The original 2022 implementation below remains unchanged as a reference.
 
 From the repository root:
@@ -17,13 +20,17 @@ From the repository root:
 make driver
 make test-driver
 make analyze-example
+make feedback-example
 ```
 
 These targets do not require Java, Redis, PostgreSQL, or the Rust source submodule.
 Rustup installs the pinned toolchain and its components on first use.
-The example writes `compiler/driver/target/hir-example.json` without changing the
-fixture's source files. See the [driver guide](compiler/driver/README.md) for the
-supported subset and analysis options.
+The analysis example writes `compiler/driver/target/hir-example.json`,
+`hir-example.txt`, and `mir-example.json` without changing the fixture's sources.
+The feedback example generates tests in a temporary crate copy, instruments it,
+runs the tests, and checks their observed block coverage. See the
+[driver guide](compiler/driver/README.md) for the supported subset and options,
+and the [roadmap](ROADMAP.md) for remaining work and deferred decisions.
 
 # Original implementation: How To
 

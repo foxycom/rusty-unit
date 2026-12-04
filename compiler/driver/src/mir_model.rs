@@ -1,0 +1,67 @@
+use serde::Serialize;
+
+use crate::graph::ControlDependence;
+
+#[derive(Serialize)]
+pub struct Analysis {
+    pub schema_version: u32,
+    pub name: String,
+    pub compiler: &'static str,
+    pub mir_stage: &'static str,
+    pub functions: Vec<Function>,
+}
+
+#[derive(Serialize)]
+pub struct Function {
+    pub name: String,
+    pub global_id: String,
+    pub trace_id: u64,
+    pub src_file_path: String,
+    pub entry: usize,
+    pub blocks: Vec<Block>,
+    pub edges: Vec<Edge>,
+    pub control_dependence: ControlDependence,
+}
+
+#[derive(Serialize)]
+pub struct Block {
+    pub id: usize,
+    pub is_cleanup: bool,
+    pub statements: Vec<String>,
+    pub terminator_kind: &'static str,
+    pub terminator: String,
+    pub source: Option<SourceLocation>,
+}
+
+#[derive(Serialize)]
+pub struct SourceLocation {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+#[derive(Serialize)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub kind: EdgeKind,
+    pub label: String,
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Normal,
+    Unwind,
+    Imaginary,
+}
+
+/// Independent of rustc definition indices, which can change when tests are added.
+pub fn trace_id(crate_name: &str, function_name: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in crate_name.bytes().chain([0]).chain(function_name.bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}

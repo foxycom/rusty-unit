@@ -1,0 +1,12 @@
+Crate: hir_fixture
+
+Struct constructors:
+  Point { x: i32, y: i32 } [public construction]
+  Secret { count: u32, enabled: bool } [module-local construction]
+
+Functions:
+  pub fn add(i32, i32) -> i32
+  pub fn make(i32, i32) -> Point
+  pub fn mutate(&mut Point, &str) -> bool
+  pub fn nested::echo(u32) -> u32
+  fn no_return() -> ()

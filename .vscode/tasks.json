@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "RustyUnit: build driver",
+      "type": "shell",
+      "command": "make",
+      "args": ["driver"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "group": {"kind": "build", "isDefault": true},
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "RustyUnit: test driver",
+      "type": "shell",
+      "command": "make",
+      "args": ["test-driver"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "RustyUnit: analyze example",
+      "type": "shell",
+      "command": "make",
+      "args": ["analyze-example"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "RustyUnit: feedback example",
+      "type": "shell",
+      "command": "make",
+      "args": ["feedback-example"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": ["$rustc"]
+    }
+  ]
+}

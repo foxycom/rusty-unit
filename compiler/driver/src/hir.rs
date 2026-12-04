@@ -10,38 +10,36 @@ use rustc_span::{FileName, Span};
 use crate::model::{Analysis, Callable, Function, Param, Primitive, Struct, StructInit, Type};
 
 pub struct Options {
-    pub output: PathBuf,
+    pub output: Option<PathBuf>,
+    pub report: Option<PathBuf>,
     pub crate_name: String,
 }
 
 impl Options {
     pub fn from_env() -> Result<Option<Self>, String> {
-        let Some(output) = std::env::var_os("RU_HIR_OUTPUT") else {
+        let output = crate::output::optional_path("RU_HIR_OUTPUT")?;
+        let report = crate::output::optional_path("RU_HIR_REPORT")?;
+        if output.is_none() && report.is_none() {
             return Ok(None);
-        };
-        let output = PathBuf::from(output);
-        if !output.is_absolute() {
-            return Err("RU_HIR_OUTPUT must be an absolute file path".into());
         }
-        let crate_name = std::env::var("RU_CRATE_NAME")
-            .map_err(|_| "RU_CRATE_NAME is required when RU_HIR_OUTPUT is set")?;
-        if crate_name.is_empty() {
-            return Err("RU_CRATE_NAME must not be empty".into());
-        }
-        Ok(Some(Self { output, crate_name }))
+        let crate_name = crate::output::crate_name()?;
+        Ok(Some(Self {
+            output,
+            report,
+            crate_name,
+        }))
     }
 
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
         let analysis = analyze(tcx);
-        let bytes = serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?;
-        let parent = self
-            .output
-            .parent()
-            .ok_or("output has no parent directory")?;
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        // Replace rather than append: a second analysis must remain one JSON document.
-        std::fs::write(&self.output, bytes)
-            .map_err(|error| format!("could not write {}: {error}", self.output.display()))
+        if let Some(path) = &self.output {
+            let bytes = serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?;
+            crate::output::write(path, bytes)?;
+        }
+        if let Some(path) = &self.report {
+            crate::output::write(path, crate::report::hir(&analysis))?;
+        }
+        Ok(())
     }
 }
 
@@ -50,15 +48,7 @@ fn analyze(tcx: TyCtxt<'_>) -> Analysis {
     for item_id in tcx.hir_crate_items(()).free_items() {
         let item = tcx.hir_item(item_id);
         let result = match item.kind {
-            ItemKind::Fn { sig, .. } => {
-                if sig.header.is_unsafe() {
-                    Err("unsafe functions are not supported".into())
-                } else if sig.header.is_async() {
-                    Err("async functions are not supported".into())
-                } else {
-                    function(tcx, item).map(Callable::Function)
-                }
-            }
+            ItemKind::Fn { .. } => function(tcx, item).map(Callable::Function),
             ItemKind::Struct(_, _, VariantData::Struct { fields, .. }) => {
                 struct_init(tcx, item, fields).map(Callable::StructInit)
             }
@@ -103,7 +93,16 @@ fn check_item(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<DefId, String> {
     Ok(def_id)
 }
 
-fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, String> {
+pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, String> {
+    let ItemKind::Fn { sig, .. } = item.kind else {
+        return Err("not a free function".into());
+    };
+    if sig.header.is_unsafe() {
+        return Err("unsafe functions are not supported".into());
+    }
+    if sig.header.is_async() {
+        return Err("async functions are not supported".into());
+    }
     let def_id = check_item(tcx, item)?;
     let sig = tcx
         .normalize_erasing_regions(
@@ -206,7 +205,7 @@ fn convert_type(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Result<Type, String> {
     Ok(ty)
 }
 
-fn source_path(tcx: TyCtxt<'_>, span: Span) -> Result<String, String> {
+pub(crate) fn source_path(tcx: TyCtxt<'_>, span: Span) -> Result<String, String> {
     let FileName::Real(name) = tcx.sess.source_map().span_to_filename(span) else {
         return Err("item has no real source file".into());
     };

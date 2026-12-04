@@ -1,9 +1,10 @@
 # Modern RustyUnit compiler driver
 
 This embeds `rustc_driver` from `nightly-2026-12-04`. By default it passes compilation
-through unchanged. The second migration milestone adds opt-in, read-only HIR
-extraction for a small subset of Rust. It does **not** yet analyze MIR, instrument
-code, generate tests, or replace the legacy binaries.
+through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, and
+experimental normal-flow block instrumentation for a small subset of Rust.
+The execution-feedback smoke test uses a tiny test-only generator; the original
+Java search loop and branch-distance instrumentation are not yet reconnected.
 The original compiler implementation and its 2022 toolchain remain in the parent
 directory as a reference.
 
@@ -15,6 +16,7 @@ With rustup and a native linker installed, run from the repository root:
 make driver
 make test-driver
 make analyze-example
+make feedback-example
 ```
 
 Alternatively, run inside this directory:
@@ -30,6 +32,24 @@ The local toolchain file selects the dated nightly and requests `rustc-dev`,
 their resolved versions are recorded in the lockfile. No Rust source checkout,
 Java runtime, or database is needed. Tests compile small fixtures in temporary
 working copies, including paths with spaces and a local dependency crate.
+
+## VS Code and rust-analyzer
+
+Open the repository root in VS Code. Its `.vscode/settings.json` explicitly links
+only `compiler/driver/Cargo.toml` and selects the pinned toolchain for analyzer
+Cargo/rustc queries. `rust-analyzer.rustc.source = "discover"` enables discovery
+of compiler sources installed with `rustc-dev`; `rust-src` supplies the standard
+library sources and is included in our toolchain file.
+
+Without this configuration, automatic discovery selects the parent legacy
+`compiler/Cargo.toml`. Its own toolchain file still pins `nightly-2022-04-01`;
+rust-analyzer deliberately does not install that missing toolchain automatically.
+The resulting metadata/cfg/data-layout errors are not errors in the new HIR code.
+The old compiler is kept as a reference and intentionally not linked in the editor.
+After changing settings, run **rust-analyzer: Restart server** if needed.
+
+See the official [linked-projects configuration](https://rust-analyzer.github.io/book/configuration.html#rust-analyzerlinkedprojects)
+and [compiler-source configuration](https://rust-analyzer.github.io/book/configuration.html#rust-analyzerrustcsource).
 
 ## Use as a Cargo wrapper
 
@@ -65,7 +85,8 @@ Windows support has not been verified.
 ## Read-only HIR analysis
 
 From the repository root, `make analyze-example` exports a small fixture to
-`compiler/driver/target/hir-example.json`. The fixture's source is not modified.
+`compiler/driver/target/hir-example.json`, `hir-example.txt`, and `mir-example.json`.
+The fixture's source is not modified.
 
 To analyze a library through Cargo, use the same toolchain and set both options:
 
@@ -78,10 +99,12 @@ RUSTC_WRAPPER=/absolute/path/to/rusty-unit/compiler/driver/target/debug/rusty-un
 
 - `RU_HIR_OUTPUT` enables analysis and must be an absolute file path. Its parent
   directories are created, and an existing output file is replaced, not appended.
+- `RU_HIR_REPORT` optionally writes a Rust-like text summary from the same internal
+  model. It can be used without `RU_HIR_OUTPUT`; the legacy JSON format is unchanged.
 - `RU_CRATE_NAME` is the rustc crate identifier (usually the Cargo package name
   with hyphens replaced by underscores). Only this crate is exported; dependencies
   and test-harness builds are excluded.
-- Without `RU_HIR_OUTPUT`, the driver remains a pass-through wrapper.
+- Without any analysis/instrumentation options, the driver is a pass-through wrapper.
 - Cargo must actually invoke rustc for the export to run. When its build is cached,
   use `cargo +nightly-2026-12-04 clean -p my-crate` before requesting a fresh export.
 
@@ -107,8 +130,73 @@ primitive wire names match the original Java deserializers. Local item paths are
 crate-relative (e.g. `nested::echo`), and source paths are absolute. Golden-file
 tests check this contract; the Java runtime integration has not yet been rerun.
 
-## Next milestone
+## Read-only MIR and control dependence
 
-Add read-only MIR extraction for the same small fixtures and verify their control
-flow before porting instrumentation. Keep extending the HIR subset separately;
-the Java search algorithms remain unchanged until the compiler-side data is ready.
+Set `RU_MIR_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the target crate.
+It can be combined with the two HIR outputs. The exporter reads `optimized_mir`
+for the supported free functions without overriding any compiler query.
+
+The versioned MIR format records the compiler version, functions and trace IDs,
+entry blocks, basic-block statements, terminator kinds/debug text, source locations,
+and CFG edges labeled as `normal`, `unwind`, or `imaginary`. Statements and raw
+terminator text are diagnostic compiler output, not a stable parsing interface.
+This new MIR schema is not yet the legacy Java CDG serialization format.
+
+Control dependence is computed separately over entry-reachable **normal** edges,
+excluding cleanup and imaginary flow. Multiple terminal blocks share a virtual
+exit. Post-dominance is termination-insensitive (finite paths to that exit), and
+loop self-dependencies are retained. If any reachable region has no path to a
+terminal, its function is marked `unavailable_nonterminating_region` and its CDG
+edges are left empty. Unwind edges remain visible in the CFG export but are not
+coverage objectives in this milestone. No fictitious exit is added to an infinite
+loop. Graph tests cover diamonds, joins, nested branches, loops, multiple returns,
+unreachable blocks, and functions with nonterminating regions.
+
+Basic-block identities depend on the exact compiler, source, cfgs, and optimization
+settings. Use matching build settings for analysis and instrumented execution;
+block numbers are not a cross-version persistence format.
+
+## Experimental instrumentation and feedback
+
+`make feedback-example` runs a self-contained smoke test:
+
+1. Analyze the fixture's callable signature and unmodified optimized MIR.
+2. Generate three test cases from a fixed `i32` boundary pool in a temporary copy.
+3. Compile that copy with opt-in MIR instrumentation and the small supplied monitor.
+4. Execute the tests and verify their real block traces against the analyzed CFG.
+
+The fixture's original assertion-based tests are executed too. The generated
+boundary tests cover all normal-flow blocks of its classification function.
+This validates a limited analysis/generation/execution/feedback loop, **not**
+DynaMOSA, general-purpose test generation, generated oracles, or branch distances.
+
+Instrumentation is off by default. To try it on an appropriate scratch crate:
+
+- Copy `runtime/monitor.rs` into its source as `rusty_monitor.rs` and declare
+  `pub mod rusty_monitor;`. Generated tests should call `set_test_id` before SUT calls.
+- Set `RU_INSTRUMENT=1`, `RU_CRATE_NAME`, `RU_TRACE_FILE`, and the wrapper path when
+  running `cargo +nightly-2026-12-04 test`. Use a separate `CARGO_TARGET_DIR` from
+  the analysis build so Cargo cannot reuse a non-instrumented artifact.
+- Analyze and instrument in **separate builds**. Combining `RU_MIR_OUTPUT` with
+  instrumentation is rejected to avoid labeling modified MIR as the original.
+
+The provider wraps the compiler's original optimized-MIR provider and inserts a
+monitor call before each normal basic block of supported free functions. Cleanup
+blocks, `rusty_monitor`, and the conventional generated-test module `rusty_tests`
+are excluded. Instrumented builds disable rustc's incremental query cache.
+The supplied runtime writes synchronized lines of `test_id function_id block_id`;
+trace IDs are derived from crate and function names, not rustc definition indices.
+Unavailable output is reported on stderr. The monitor is deliberately non-panicking
+on I/O/lock errors; such errors mean the coverage run is incomplete and must not
+be used as experimental data. A real production runtime and fitness feedback
+remain to be integrated.
+
+This small file-backed monitor is isolated from the existing Java/Redis runtime.
+It does not change PostgreSQL experiment storage. The serverless-storage decision
+is recorded separately in the [roadmap](../../ROADMAP.md).
+
+## Remaining work
+
+Add branch-distance feedback and extend the supported HIR subset as needed, then
+adapt the MIR interchange data and reattach the Java search algorithms. The current
+smoke generator is test scaffolding, not a replacement for the research algorithms.

@@ -30,7 +30,7 @@ bin/rusty-unit.jar :
 
 build : bin/analysis bin/instrumentation bin/rusty-unit.jar
 
-.PHONY: driver test-driver analyze-example
+.PHONY: driver test-driver analyze-example feedback-example
 
 driver:
 	cd compiler/driver && cargo build --locked
@@ -41,6 +41,11 @@ test-driver: driver
 analyze-example: driver
 	RU_CRATE_NAME=hir_fixture \
 	RU_HIR_OUTPUT="$(CURDIR)/compiler/driver/target/hir-example.json" \
+	RU_HIR_REPORT="$(CURDIR)/compiler/driver/target/hir-example.txt" \
+	RU_MIR_OUTPUT="$(CURDIR)/compiler/driver/target/mir-example.json" \
 	./compiler/driver/target/debug/rusty-unit-driver \
 		--crate-name=hir_fixture --crate-type=lib --edition=2024 --emit=metadata \
 		--out-dir compiler/driver/target compiler/driver/tests/fixtures/hir/src/lib.rs
+
+feedback-example: driver
+	cd compiler/driver && cargo test --locked --test smoke generated_smoke_tests_receive_real_mir_coverage_feedback -- --nocapture
