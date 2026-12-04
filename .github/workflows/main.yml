@@ -1,4 +1,4 @@
-name: Compiler driver
+name: Rust workspace
 on:
   push:
     branches: [main]
@@ -16,14 +16,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: compiler/driver
+        working-directory: .
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned toolchain and components
         run: rustup show active-toolchain
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
+      - name: Check shared nightly selectors
+        run: cmp rust-toolchain.toml compiler/driver/rust-toolchain.toml
       - name: Build driver
-        run: cargo build --locked
+        run: cargo build --locked -p rusty-unit-driver
       - name: Run smoke tests
-        run: cargo test --locked
+        run: cargo test --locked --workspace

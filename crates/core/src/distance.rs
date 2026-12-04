@@ -1,4 +1,4 @@
-//! Shared, std-only distance arithmetic used by the driver tests and SUT monitor.
+//! Shared, std-only distance arithmetic used by the core tests and SUT monitor.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]

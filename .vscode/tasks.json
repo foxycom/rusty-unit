@@ -2,6 +2,15 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "RustyUnit: test core",
+      "type": "shell",
+      "command": "make",
+      "args": ["test-core"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+    {
       "label": "RustyUnit: branch distance example",
       "type": "shell",
       "command": "make",

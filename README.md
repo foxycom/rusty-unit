@@ -2,7 +2,12 @@
 
 
   
-# Modernization: compiler driver
+# Modernization: native Rust workspace
+
+The root [Cargo workspace](Cargo.toml) contains the compiler-independent
+[`rusty-unit-core`](crates/core/README.md) and the compiler driver. A native Rust
+engine will replace the Java runtime incrementally; it is not implemented yet.
+Java remains as a reference, not the next production integration target.
 
 The modern compiler driver lives in
 [`compiler/driver`](compiler/driver/README.md), pinned to `nightly-2026-12-04`.
@@ -19,6 +24,7 @@ From the repository root:
 
 ```sh
 make driver
+make test-core
 make test-driver
 make analyze-example
 make feedback-example
@@ -27,6 +33,10 @@ make distance-example
 
 These targets do not require Java, Redis, PostgreSQL, or the Rust source submodule.
 Rustup installs the pinned toolchain and its components on first use.
+The workspace shares one root lockfile and dependency resolution. Build artifacts
+remain under `compiler/driver/target` to preserve the existing paths. The root and
+nested driver toolchain selectors name the same nightly; the nested selector is
+needed to override the old parent compiler's 2022 selector. CI checks they agree.
 The analysis example writes `compiler/driver/target/hir-example.json`,
 `hir-example.txt`, and `mir-example.json` without changing the fixture's sources.
 The feedback example generates tests in a temporary crate copy, instruments it,

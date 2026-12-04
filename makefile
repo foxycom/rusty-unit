@@ -30,13 +30,16 @@ bin/rusty-unit.jar :
 
 build : bin/analysis bin/instrumentation bin/rusty-unit.jar
 
-.PHONY: driver test-driver analyze-example feedback-example distance-example
+.PHONY: driver test-driver test-core analyze-example feedback-example distance-example
 
 driver:
-	cd compiler/driver && cargo build --locked
+	cargo build --locked -p rusty-unit-driver
 
 test-driver: driver
-	cd compiler/driver && cargo test --locked
+	cargo test --locked --workspace
+
+test-core:
+	cargo test --locked -p rusty-unit-core
 
 analyze-example: driver
 	RU_CRATE_NAME=hir_fixture \
@@ -48,7 +51,7 @@ analyze-example: driver
 		--out-dir compiler/driver/target compiler/driver/tests/fixtures/hir/src/lib.rs
 
 feedback-example: driver
-	cd compiler/driver && cargo test --locked --test smoke generated_smoke_tests_receive_real_mir_coverage_feedback -- --nocapture
+	cargo test --locked -p rusty-unit-driver --test smoke generated_smoke_tests_receive_real_mir_coverage_feedback -- --nocapture
 
 distance-example: driver
-	cd compiler/driver && cargo test --locked --test smoke branch_distances_and_fitness_follow_actual_instrumented_execution -- --nocapture
+	cargo test --locked -p rusty-unit-driver --test smoke branch_distances_and_fitness_follow_actual_instrumented_execution -- --nocapture

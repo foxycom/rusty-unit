@@ -460,7 +460,7 @@ fn generated_smoke_tests_receive_real_mir_coverage_feedback() {
     )
     .unwrap();
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/branch_distance.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/core/src/distance.rs"),
         scratch.0.join("src/branch_distance.rs"),
     )
     .unwrap();
@@ -540,7 +540,7 @@ fn instrumentation_rejects_missing_runtime_and_mixed_analysis() {
 
 #[test]
 fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
-    use rusty_unit_driver::{
+    use rusty_unit_core::{
         distance::{Operator, i32_distances},
         feedback::{BranchGoal, branch_fitness, parse_trace},
         mir_model::Analysis,
@@ -618,13 +618,11 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
     source.push_str("} }\n");
     fs::write(scratch.0.join("src/lib.rs"), source).unwrap();
     for (from, to) in [
-        ("monitor.rs", "rusty_monitor.rs"),
-        ("branch_distance.rs", "branch_distance.rs"),
+        ("runtime/monitor.rs", "rusty_monitor.rs"),
+        ("../../crates/core/src/distance.rs", "branch_distance.rs"),
     ] {
         fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("runtime")
-                .join(from),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(from),
             scratch.0.join("src").join(to),
         )
         .unwrap();

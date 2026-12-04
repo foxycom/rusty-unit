@@ -5,6 +5,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=rust-toolchain.toml");
+    println!("cargo:rerun-if-changed=../../rust-toolchain.toml");
     println!("cargo:rerun-if-env-changed=RUSTC");
 
     let rustc = env::var_os("RUSTC").expect("Cargo must provide RUSTC");

@@ -1,0 +1,9 @@
+[package]
+name = "rusty-unit-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Compiler-independent RustyUnit models, reports and fitness"
+
+[dependencies]
+serde.workspace = true

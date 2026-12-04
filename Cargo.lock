@@ -33,10 +33,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusty-unit-driver"
+name = "rusty-unit-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rusty-unit-driver"
+version = "0.1.0"
+dependencies = [
+ "rusty-unit-core",
  "serde_json",
 ]
 

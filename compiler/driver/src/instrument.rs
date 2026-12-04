@@ -61,7 +61,7 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     let span = body.span;
     let destination = body.local_decls.push(LocalDecl::new(tcx.types.unit, span));
     let function_id =
-        rusty_unit_driver::mir_model::trace_id(tcx.crate_name(LOCAL_CRATE).as_str(), &name);
+        rusty_unit_core::mir_model::trace_id(tcx.crate_name(LOCAL_CRATE).as_str(), &name);
     let original_blocks: Vec<_> = body.basic_blocks.indices().collect();
     for block in original_blocks {
         // The first milestone measures normal-flow blocks, not unwinding cleanup.

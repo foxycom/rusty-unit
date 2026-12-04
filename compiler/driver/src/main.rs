@@ -13,7 +13,7 @@ mod instrument;
 mod mir;
 mod output;
 
-use rusty_unit_driver::{model, report};
+use rusty_unit_core::{model, report};
 
 use std::path::Path;
 use std::process::{Command, ExitCode};

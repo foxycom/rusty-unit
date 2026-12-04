@@ -5,7 +5,8 @@ through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, an
 experimental normal-flow block instrumentation for a small subset of Rust.
 The execution-feedback smoke test uses a tiny test-only generator. Initial i32
 comparison distances and branch-goal fitness are available; the original Java
-search loop is not yet reconnected.
+search loop remains as a reference. A native Rust engine is planned instead of
+reconnecting the Java runtime.
 The original compiler implementation and its 2022 toolchain remain in the parent
 directory as a reference.
 
@@ -15,6 +16,7 @@ With rustup and a native linker installed, run from the repository root:
 
 ```sh
 make driver
+make test-core
 make test-driver
 make analyze-example
 make feedback-example
@@ -24,21 +26,27 @@ make distance-example
 Alternatively, run inside this directory:
 
 ```sh
-cargo build --locked
-cargo test --locked
-cargo fmt --check
+cargo build --locked -p rusty-unit-driver
+cargo test --locked --workspace
+cargo fmt --all --check
 ```
 
 The local toolchain file selects the dated nightly and requests `rustc-dev`,
 `llvm-tools`, and `rustfmt`. Cargo downloads Serde and serde_json on first build;
-their resolved versions are recorded in the lockfile. No Rust source checkout,
+their resolved versions are recorded in the root workspace lockfile. Shared
+models, reports, graph algorithms, distances and fitness live in `../../crates/core`
+without compiler dependencies. The workspace preserves `compiler/driver/target`
+as its shared build-output directory. The nested toolchain selector overrides
+the legacy parent's selector and must match the root toolchain file; both name
+the same installed compiler, not two different compiler versions.
+No Rust source checkout,
 Java runtime, or database is needed. Tests compile small fixtures in temporary
 working copies, including paths with spaces and a local dependency crate.
 
 ## VS Code and rust-analyzer
 
 Open the repository root in VS Code. Its `.vscode/settings.json` explicitly links
-only `compiler/driver/Cargo.toml` and selects the pinned toolchain for analyzer
+the root `Cargo.toml` workspace and uses its pinned toolchain for analyzer
 Cargo/rustc queries. `rust-analyzer.rustc.source = "discover"` enables discovery
 of compiler sources installed with `rustc-dev`; `rust-src` supplies the standard
 library sources and is included in our toolchain file.
@@ -175,7 +183,7 @@ DynaMOSA, general-purpose test generation, generated oracles, or branch distance
 Instrumentation is off by default. To try it on an appropriate scratch crate:
 
 - Copy `runtime/monitor.rs` into its source as `rusty_monitor.rs`, copy
-  `runtime/branch_distance.rs` beside it as `branch_distance.rs`, and declare
+  `../../crates/core/src/distance.rs` beside it as `branch_distance.rs`, and declare
   `pub mod rusty_monitor;`. Generated tests should call `set_test_id` before SUT calls.
 - Set `RU_INSTRUMENT=1`, `RU_CRATE_NAME`, `RU_TRACE_FILE`, and the wrapper path when
   running `cargo +nightly-2026-12-04 test`. Use a separate `CARGO_TARGET_DIR` from
@@ -246,4 +254,5 @@ has approach level zero. For an unevaluated predicate, only an unambiguous acycl
 chain of labeled boolean control prerequisites is currently supported. Ambiguous
 dependencies, unobserved loops, mismatched targets, or missing/inconsistent traces
 return `None`, not an invented fitness value. General CFG fitness and the original
-Java algorithm integration remain future work.
+native Rust engine integration remain future work. Java is retained only as a
+reference for that migration.

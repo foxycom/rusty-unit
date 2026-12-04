@@ -1,0 +1,3 @@
+[build]
+# Preserve the existing binary/report paths while sharing artifacts across crates.
+target-dir = "compiler/driver/target"

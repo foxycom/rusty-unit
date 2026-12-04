@@ -1,4 +1,4 @@
-use rusty_unit_driver::distance::{Operator, i32_distances};
+use rusty_unit_core::distance::{Operator, i32_distances};
 
 #[test]
 fn all_operators_preserve_truth_and_exact_integer_extremes() {
@@ -48,7 +48,7 @@ fn distances_decrease_to_zero_and_inconsistent_provenance_falls_back() {
 
 #[test]
 fn malformed_or_out_of_range_feedback_is_rejected() {
-    use rusty_unit_driver::feedback::parse_trace;
+    use rusty_unit_core::feedback::parse_trace;
     for text in [
         "unknown record",
         "-1 42 0",
@@ -67,7 +67,7 @@ fn malformed_or_out_of_range_feedback_is_rejected() {
 
 #[test]
 fn fitness_uses_best_observation_but_not_missing_or_mismatched_feedback() {
-    use rusty_unit_driver::{
+    use rusty_unit_core::{
         feedback::{BranchGoal, branch_fitness, parse_trace},
         graph::control_dependence,
         mir_model::{Branch, Function},

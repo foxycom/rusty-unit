@@ -6,8 +6,8 @@ use rustc_middle::ty::TyCtxt;
 use rustc_span::Pos;
 use rustc_span::def_id::LOCAL_CRATE;
 
-use rusty_unit_driver::graph::control_dependence;
-use rusty_unit_driver::mir_model::{self as model, Block, Edge, EdgeKind, SourceLocation};
+use rusty_unit_core::graph::control_dependence;
+use rusty_unit_core::mir_model::{self as model, Block, Edge, EdgeKind, SourceLocation};
 
 pub struct Options {
     pub output: PathBuf,

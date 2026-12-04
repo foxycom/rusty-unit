@@ -6,7 +6,7 @@ use rustc_middle::mir::{
     BasicBlock, BinOp, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind, UnOp,
 };
 use rustc_middle::ty::TyCtxt;
-use rusty_unit_driver::distance::Operator;
+use rusty_unit_core::distance::Operator;
 
 #[derive(Clone)]
 pub struct Comparison<'tcx> {

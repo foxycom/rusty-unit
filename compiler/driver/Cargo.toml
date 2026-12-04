@@ -1,13 +1,13 @@
 [package]
 name = "rusty-unit-driver"
-version = "0.1.0"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
 description = "The modern RustyUnit compiler entry point"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+rusty-unit-core = { path = "../../crates/core" }
+serde_json.workspace = true
 
 [package.metadata.rust-analyzer]
 rustc_private = true
@@ -16,6 +16,3 @@ rustc_private = true
 name = "rusty-unit-driver"
 path = "src/main.rs"
 test = false
-
-# Keep the migration independent of the legacy compiler package above us.
-[workspace]
