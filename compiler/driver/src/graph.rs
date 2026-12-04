@@ -4,20 +4,29 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ControlDependence {
-    pub status: &'static str,
+    pub status: String,
     pub reachable_blocks: Vec<usize>,
     pub nonterminating_blocks: Vec<usize>,
     pub edges: Vec<ControlEdge>,
+    #[serde(default)]
+    pub requirements: Vec<ControlRequirement>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ControlEdge {
     pub controller: usize,
     pub dependent: usize,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ControlRequirement {
+    pub controller: usize,
+    pub dependent: usize,
+    pub successor: usize,
 }
 
 pub fn control_dependence(successors: &[Vec<usize>], entry: usize) -> ControlDependence {
@@ -38,10 +47,11 @@ pub fn control_dependence(successors: &[Vec<usize>], entry: usize) -> ControlDep
     let nonterminating_blocks: Vec<_> = reachable.difference(&exit_reachable).copied().collect();
     if !nonterminating_blocks.is_empty() {
         return ControlDependence {
-            status: "unavailable_nonterminating_region",
+            status: "unavailable_nonterminating_region".into(),
             reachable_blocks: reachable.into_iter().collect(),
             nonterminating_blocks,
             edges: Vec::new(),
+            requirements: Vec::new(),
         };
     }
 
@@ -74,6 +84,7 @@ pub fn control_dependence(successors: &[Vec<usize>], entry: usize) -> ControlDep
     }
 
     let mut edges = BTreeSet::new();
+    let mut requirements = BTreeSet::new();
     for &controller in &reachable {
         for &successor in &successors[controller] {
             for &dependent in &postdom[successor] {
@@ -83,14 +94,23 @@ pub fn control_dependence(successors: &[Vec<usize>], entry: usize) -> ControlDep
                     && (dependent == controller || !postdom[controller].contains(&dependent))
                 {
                     edges.insert((controller, dependent));
+                    requirements.insert((controller, dependent, successor));
                 }
             }
         }
     }
     ControlDependence {
-        status: "complete",
+        status: "complete".into(),
         reachable_blocks: reachable.into_iter().collect(),
         nonterminating_blocks,
+        requirements: requirements
+            .into_iter()
+            .map(|(controller, dependent, successor)| ControlRequirement {
+                controller,
+                dependent,
+                successor,
+            })
+            .collect(),
         edges: edges
             .into_iter()
             .map(|(controller, dependent)| ControlEdge {

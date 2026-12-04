@@ -30,7 +30,7 @@ bin/rusty-unit.jar :
 
 build : bin/analysis bin/instrumentation bin/rusty-unit.jar
 
-.PHONY: driver test-driver analyze-example feedback-example
+.PHONY: driver test-driver analyze-example feedback-example distance-example
 
 driver:
 	cd compiler/driver && cargo build --locked
@@ -49,3 +49,6 @@ analyze-example: driver
 
 feedback-example: driver
 	cd compiler/driver && cargo test --locked --test smoke generated_smoke_tests_receive_real_mir_coverage_feedback -- --nocapture
+
+distance-example: driver
+	cd compiler/driver && cargo test --locked --test smoke branch_distances_and_fitness_follow_actual_instrumented_execution -- --nocapture

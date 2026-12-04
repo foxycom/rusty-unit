@@ -55,7 +55,7 @@ impl Options {
                         .iter()
                         .map(|statement| format!("{:?}", statement.kind))
                         .collect(),
-                    terminator_kind: terminator.kind.name(),
+                    terminator_kind: terminator.kind.name().into(),
                     terminator: format!("{:?}", terminator.kind),
                     source,
                 });
@@ -76,6 +76,28 @@ impl Options {
                 return Err("trace ID collision".into());
             }
             functions.push(model::Function {
+                branches: crate::branch::collect(tcx, body)
+                    .into_iter()
+                    .map(|branch| model::Branch {
+                        block: branch.block.as_usize(),
+                        true_target: branch.true_target.as_usize(),
+                        false_target: branch.false_target.as_usize(),
+                        strategy: if branch.comparison.is_some() {
+                            "i32_comparison"
+                        } else {
+                            "boolean_fallback"
+                        }
+                        .into(),
+                        operator: branch
+                            .comparison
+                            .as_ref()
+                            .map(|comparison| comparison.operator.name().into()),
+                        negated: branch
+                            .comparison
+                            .as_ref()
+                            .is_some_and(|comparison| comparison.negated),
+                    })
+                    .collect(),
                 name: function.name,
                 global_id: function.global_id,
                 trace_id,
@@ -90,8 +112,8 @@ impl Options {
         let analysis = model::Analysis {
             schema_version: 1,
             name: tcx.crate_name(LOCAL_CRATE).to_string(),
-            compiler: env!("RUSTY_UNIT_RUSTC_VERSION"),
-            mir_stage: "optimized_mir",
+            compiler: env!("RUSTY_UNIT_RUSTC_VERSION").into(),
+            mir_stage: "optimized_mir".into(),
             functions,
         };
         crate::output::write(

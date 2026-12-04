@@ -11,7 +11,8 @@ implementation as a reference; the active Rust project is `compiler/driver`.
 - [x] Read-only MIR export with basic blocks, terminators, and typed CFG edges.
 - [x] Control-dependence analysis with explicit exit/unwind/nontermination policy.
 - [x] Opt-in normal-flow block instrumentation and execution-feedback smoke test.
-- [ ] Branch-distance instrumentation and fitness feedback beyond block coverage.
+- [x] First i32 comparison distances and fitness for unambiguous acyclic CDG prerequisite chains.
+- [ ] Extend distance provenance across MIR blocks and support additional numeric types/match targets.
 - [ ] Reconnect the original Java generator and run a minimal search end-to-end.
 
 ## Deferred decision: serverless experiment storage

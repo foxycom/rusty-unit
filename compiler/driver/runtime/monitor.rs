@@ -6,6 +6,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::sync::{Mutex, OnceLock};
 
+#[path = "branch_distance.rs"]
+mod branch_distance;
+use branch_distance::{Distances, Operator, i32_distances};
+
 thread_local! { static TEST_ID: Cell<u64> = const { Cell::new(0) }; }
 static TRACE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
 
@@ -16,6 +20,55 @@ pub fn set_test_id(id: u64) {
 // No unwrap, panicking IO, or code under test is called from this monitor.
 // An unavailable trace file is reported; the original function keeps running.
 pub fn trace_block(function: u64, block: u64) {
+    write_event(format_args!("{function} {block}"), false);
+}
+
+pub fn trace_branch_i32(
+    function: u64,
+    source: u64,
+    when_true: u64,
+    when_false: u64,
+    left: i32,
+    right: i32,
+    operator: u64,
+    negated: bool,
+    actual: bool,
+) {
+    let distances = Operator::from_code(operator)
+        .map(|op| i32_distances(op, left, right, negated, actual))
+        .unwrap_or_else(|| Distances::boolean(actual));
+    trace_branch(function, source, when_true, when_false, distances);
+}
+
+pub fn trace_branch_bool(
+    function: u64,
+    source: u64,
+    when_true: u64,
+    when_false: u64,
+    actual: bool,
+) {
+    trace_branch(
+        function,
+        source,
+        when_true,
+        when_false,
+        Distances::boolean(actual),
+    );
+}
+
+fn trace_branch(function: u64, source: u64, when_true: u64, when_false: u64, distances: Distances) {
+    write_event(
+        format_args!(
+            "{function} {source} {when_true} {when_false} {} {} {}",
+            distances.when_true,
+            distances.when_false,
+            u8::from(distances.precise)
+        ),
+        true,
+    );
+}
+
+fn write_event(event: std::fmt::Arguments<'_>, branch: bool) {
     let trace = TRACE.get_or_init(|| {
         let file = std::env::var_os("RU_TRACE_FILE")
             .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
@@ -30,7 +83,12 @@ pub fn trace_block(function: u64, block: u64) {
     if let Ok(mut trace) = trace.lock() {
         if let Some(file) = trace.as_mut() {
             let id = TEST_ID.try_with(Cell::get).unwrap_or(0);
-            if let Err(error) = writeln!(file, "{id} {function} {block}") {
+            let result = if branch {
+                writeln!(file, "branch {id} {event}")
+            } else {
+                writeln!(file, "{id} {event}")
+            };
+            if let Err(error) = result {
                 let _ = writeln!(
                     io::stderr().lock(),
                     "rusty_monitor: cannot write trace: {error}"

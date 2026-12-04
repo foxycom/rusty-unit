@@ -2,6 +2,14 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "RustyUnit: branch distance example",
+      "type": "shell",
+      "command": "make",
+      "args": ["distance-example"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": ["$rustc"]
+    },
+    {
       "label": "RustyUnit: build driver",
       "type": "shell",
       "command": "make",

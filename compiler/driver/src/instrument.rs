@@ -1,14 +1,14 @@
-//! Minimal opt-in block coverage instrumentation, not branch-distance tracing.
+//! Opt-in block coverage and conservative i32/boolean branch instrumentation.
 
 use std::sync::OnceLock;
 
 use rustc_hir::{ItemKind, Node};
 use rustc_interface::interface::Config;
 use rustc_middle::mir::{
-    self, BasicBlockData, CallSource, ConstOperand, LocalDecl, Operand, Place, Terminator,
-    TerminatorKind, UnwindAction,
+    self, BasicBlockData, CallSource, ConstOperand, LocalDecl, Operand, Place, Rvalue, Statement,
+    StatementKind, Terminator, TerminatorKind, UnwindAction, WithRetag,
 };
-use rustc_middle::ty::{self, TyCtxt};
+use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::Spanned;
 use rustc_span::def_id::{DefId, LOCAL_CRATE, LocalDefId};
 
@@ -55,7 +55,8 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     if !matches!(item.kind, ItemKind::Fn { .. }) || crate::hir::function(tcx, item).is_err() {
         return original;
     }
-    let helper = helper(tcx);
+    let block_helper = helper(tcx, "trace_block", &[tcx.types.u64, tcx.types.u64]);
+    let branches = crate::branch::collect(tcx, original);
     let mut body = original.clone();
     let span = body.span;
     let destination = body.local_decls.push(LocalDecl::new(tcx.types.unit, span));
@@ -67,8 +68,101 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
         if body.basic_blocks[block].is_cleanup {
             continue;
         }
-        let data = body.basic_blocks[block].clone();
+        let mut data = body.basic_blocks[block].clone();
         let source_info = data.terminator.source_info;
+        if let Some(branch) = branches.iter().find(|branch| branch.block == block) {
+            let TerminatorKind::SwitchInt { discr, .. } = &data.terminator.kind else {
+                unreachable!();
+            };
+            let actual = discr.to_copy();
+            let mut args = vec![
+                unsigned(tcx, function_id, span),
+                unsigned(tcx, block.as_usize() as u64, span),
+                unsigned(tcx, branch.true_target.as_usize() as u64, span),
+                unsigned(tcx, branch.false_target.as_usize() as u64, span),
+            ];
+            let branch_helper;
+            if let Some(comparison) = &branch.comparison {
+                let left = body.local_decls.push(LocalDecl::new(tcx.types.i32, span));
+                let right = body.local_decls.push(LocalDecl::new(tcx.types.i32, span));
+                // Snapshot *before* evaluating the comparison, while operands
+                // are still live. The later switch may occur after mutation or
+                // StorageDead of an original operand.
+                for (offset, (destination, operand)) in
+                    [(left, &comparison.left), (right, &comparison.right)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    data.statements.insert(
+                        comparison.statement + offset,
+                        Statement::new(
+                            source_info,
+                            StatementKind::Assign(Box::new((
+                                Place::from(destination),
+                                Rvalue::Use(operand.to_copy(), WithRetag::No),
+                            ))),
+                        ),
+                    );
+                }
+                args.extend([
+                    Operand::Copy(Place::from(left)),
+                    Operand::Copy(Place::from(right)),
+                    unsigned(tcx, comparison.operator as u64, span),
+                    Operand::Constant(Box::new(ConstOperand {
+                        span,
+                        user_ty: None,
+                        const_: mir::Const::from_bool(tcx, comparison.negated),
+                    })),
+                    actual,
+                ]);
+                branch_helper = helper(
+                    tcx,
+                    "trace_branch_i32",
+                    &[
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.i32,
+                        tcx.types.i32,
+                        tcx.types.u64,
+                        tcx.types.bool,
+                        tcx.types.bool,
+                    ],
+                );
+            } else {
+                args.push(actual);
+                branch_helper = helper(
+                    tcx,
+                    "trace_branch_bool",
+                    &[
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.bool,
+                    ],
+                );
+            }
+            let switch = body
+                .basic_blocks_mut()
+                .push(BasicBlockData::new(data.terminator.clone(), false));
+            data.terminator = Terminator {
+                source_info,
+                kind: TerminatorKind::Call {
+                    func: Operand::function_handle(tcx, branch_helper, &[], span),
+                    args: args
+                        .into_iter()
+                        .map(|node| Spanned { node, span })
+                        .collect(),
+                    destination: Place::from(destination),
+                    target: Some(switch),
+                    unwind: UnwindAction::Continue,
+                    call_source: CallSource::Normal,
+                    fn_span: span,
+                },
+            };
+        }
         let target = body.basic_blocks_mut().push(data);
         let argument = |value: u64| Spanned {
             node: Operand::Constant(Box::new(ConstOperand {
@@ -86,7 +180,7 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
         let terminator = Terminator {
             source_info,
             kind: TerminatorKind::Call {
-                func: Operand::function_handle(tcx, helper, &[], span),
+                func: Operand::function_handle(tcx, block_helper, &[], span),
                 args: Box::new([argument(function_id), argument(block.as_usize() as u64)]),
                 destination: Place::from(destination),
                 target: Some(target),
@@ -100,21 +194,37 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     tcx.arena.alloc(body)
 }
 
-fn helper(tcx: TyCtxt<'_>) -> DefId {
+fn unsigned<'tcx>(tcx: TyCtxt<'tcx>, value: u64, span: rustc_span::Span) -> Operand<'tcx> {
+    Operand::Constant(Box::new(ConstOperand {
+        span,
+        user_ty: None,
+        const_: mir::Const::from_bits(
+            tcx,
+            u128::from(value),
+            ty::TypingEnv::fully_monomorphized(),
+            tcx.types.u64,
+        ),
+    }))
+}
+
+fn helper<'tcx>(tcx: TyCtxt<'tcx>, name: &str, inputs: &[Ty<'tcx>]) -> DefId {
     for id in tcx.hir_crate_items(()).free_items() {
         let def = id.owner_id.def_id.to_def_id();
-        if tcx.def_path_str(def) != "rusty_monitor::trace_block" {
+        if tcx.def_path_str(def) != format!("rusty_monitor::{name}") {
             continue;
         }
         let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
         if crate::hir::function(tcx, tcx.hir_item(id)).is_ok()
-            && sig.inputs() == [tcx.types.u64, tcx.types.u64]
+            && sig.inputs() == inputs
             && sig.output().is_unit()
         {
             return def;
         }
-        tcx.dcx()
-            .fatal("rusty_monitor::trace_block must have signature fn(u64, u64)");
+        tcx.dcx().fatal(format!(
+            "rusty_monitor::{name} has an incompatible signature"
+        ));
     }
-    tcx.dcx().fatal("RU_INSTRUMENT=1 requires the supplied runtime module rusty_monitor with trace_block(u64, u64)");
+    tcx.dcx().fatal(format!(
+        "RU_INSTRUMENT=1 requires the supplied runtime module rusty_monitor with {name}"
+    ));
 }

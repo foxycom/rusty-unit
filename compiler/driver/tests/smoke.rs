@@ -459,6 +459,11 @@ fn generated_smoke_tests_receive_real_mir_coverage_feedback() {
         scratch.0.join("src/rusty_monitor.rs"),
     )
     .unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/branch_distance.rs"),
+        scratch.0.join("src/branch_distance.rs"),
+    )
+    .unwrap();
     let trace = scratch.0.join("traces.txt");
     successful(
         scratch
@@ -475,6 +480,9 @@ fn generated_smoke_tests_receive_real_mir_coverage_feedback() {
     let mut visited = BTreeSet::new();
     let mut per_test: [BTreeSet<u64>; 3] = Default::default();
     for line in fs::read_to_string(trace).unwrap().lines() {
+        if line.starts_with("branch ") {
+            continue;
+        }
         let fields: Vec<u64> = line
             .split_whitespace()
             .map(|field| field.parse().unwrap())
@@ -528,6 +536,197 @@ fn instrumentation_rejects_missing_runtime_and_mixed_analysis() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("separate builds"));
+}
+
+#[test]
+fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
+    use rusty_unit_driver::{
+        distance::{Operator, i32_distances},
+        feedback::{BranchGoal, branch_fitness, parse_trace},
+        mir_model::Analysis,
+    };
+    let scratch = ScratchCrate::fixture("distance", &["Cargo.toml", "src/lib.rs"]);
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("RU_CRATE_NAME", "distance_fixture")
+            .env("RU_MIR_OUTPUT", scratch.0.join("mir.json"))
+            .args(["check", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(scratch.0.join("mir.json")).unwrap()).unwrap();
+    let function = |name| analysis.functions.iter().find(|f| f.name == name).unwrap();
+    let mut source = fs::read_to_string(scratch.0.join("src/lib.rs")).unwrap();
+    source.push_str(
+        "\npub mod rusty_monitor;\n#[cfg(test)] mod rusty_tests { #[test] fn generated() {\n",
+    );
+    let mut cases = Vec::new();
+    for (name, op) in [
+        ("lt", Some(Operator::Lt)),
+        ("le", Some(Operator::Le)),
+        ("eq", Some(Operator::Eq)),
+        ("ne", Some(Operator::Ne)),
+        ("gt", Some(Operator::Gt)),
+        ("ge", Some(Operator::Ge)),
+        ("negated", None),
+        ("snapshot", None),
+        ("fallback", None),
+    ] {
+        for x in [i32::MIN, i32::MAX, 30, 11, 10, 9] {
+            let id = cases.len() as u64 + 1;
+            let expected = match name {
+                "negated" => i32::from(x >= 10),
+                "snapshot" => {
+                    if x < 10 {
+                        1000
+                    } else {
+                        -1000
+                    }
+                }
+                "fallback" => i32::from(x < 10),
+                _ => i32::from(op.unwrap().evaluate(x, 10)),
+            };
+            source.push_str(&format!("super::rusty_monitor::set_test_id({id}); assert_eq!(super::{name}({x}), {expected});\n"));
+            cases.push((id, name, x, 10));
+        }
+    }
+    for (x, y) in [(i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
+        let id = cases.len() as u64 + 1;
+        source.push_str(&format!(
+            "super::rusty_monitor::set_test_id({id}); assert_eq!(super::pair({x}, {y}), {});\n",
+            i32::from(x < y)
+        ));
+        cases.push((id, "pair", x, y));
+    }
+    for (x, y) in [(30, 0), (11, 0), (10, 0), (9, 0), (9, 5)] {
+        let id = cases.len() as u64 + 1;
+        source.push_str(&format!(
+            "super::rusty_monitor::set_test_id({id}); assert_eq!(super::nested({x}, {y}), {});\n",
+            if x >= 10 {
+                3
+            } else if y == 5 {
+                1
+            } else {
+                2
+            }
+        ));
+        cases.push((id, "nested", x, y));
+    }
+    source.push_str("} }\n");
+    fs::write(scratch.0.join("src/lib.rs"), source).unwrap();
+    for (from, to) in [
+        ("monitor.rs", "rusty_monitor.rs"),
+        ("branch_distance.rs", "branch_distance.rs"),
+    ] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("runtime")
+                .join(from),
+            scratch.0.join("src").join(to),
+        )
+        .unwrap();
+    }
+    // Baseline and instrumented runs execute the exact same assertion-based test.
+    successful(
+        scratch
+            .cargo()
+            .args(["test", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("CARGO_TARGET_DIR", scratch.0.join("instrumented"))
+            .env("RU_CRATE_NAME", "distance_fixture")
+            .env("RU_INSTRUMENT", "1")
+            .env("RU_TRACE_FILE", scratch.0.join("trace.txt"))
+            .args(["test", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let tests = parse_trace(&fs::read_to_string(scratch.0.join("trace.txt")).unwrap()).unwrap();
+    for &(id, name, x, right) in &cases {
+        if name == "nested" {
+            continue;
+        }
+        let model = function(name);
+        assert_eq!(model.branches.len(), 1, "expected one switch in {name}");
+        let branch = &model.branches[0];
+        let events = tests[&id]
+            .branches
+            .get(&(model.trace_id, branch.block))
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        let distances = events[0].distances;
+        if name == "fallback" {
+            assert!(!distances.precise);
+            continue;
+        }
+        let operator = match branch.operator.as_deref().unwrap() {
+            "eq" => Operator::Eq,
+            "ne" => Operator::Ne,
+            "lt" => Operator::Lt,
+            "le" => Operator::Le,
+            "gt" => Operator::Gt,
+            "ge" => Operator::Ge,
+            other => panic!("{other}"),
+        };
+        let expected = i32_distances(
+            operator,
+            x,
+            right,
+            branch.negated,
+            operator.evaluate(x, right) ^ branch.negated,
+        );
+        assert_eq!(
+            distances, expected,
+            "wrong captured operands in {name}({x})"
+        );
+    }
+    let model = function("nested");
+    assert_eq!(model.branches.len(), 2);
+    let inner = model
+        .branches
+        .iter()
+        .find(|b| b.operator.as_deref() == Some("eq"))
+        .unwrap();
+    let goal = BranchGoal {
+        source: inner.block,
+        outcome: true,
+    };
+    let fitness: Vec<_> = cases
+        .iter()
+        .filter(|case| case.1 == "nested")
+        .map(|case| {
+            branch_fitness(model, goal, &tests[&case.0])
+                .expect("nested branch must have a fitness estimate")
+        })
+        .collect();
+    assert_eq!(
+        fitness.iter().map(|f| f.approach_level).collect::<Vec<_>>(),
+        [1, 1, 1, 0, 0]
+    );
+    assert_eq!(
+        fitness
+            .iter()
+            .map(|f| f.branch_distance)
+            .collect::<Vec<_>>(),
+        [21, 2, 1, 5, 0]
+    );
+    assert!(fitness.windows(2).all(|pair| pair[0].score > pair[1].score));
+    assert_eq!(fitness.last().unwrap().score, 0.0);
+    println!(
+        "Branch fitness: {:?}",
+        fitness
+            .iter()
+            .map(|f| (f.approach_level, f.branch_distance, f.score))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

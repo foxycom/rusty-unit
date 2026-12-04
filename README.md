@@ -10,8 +10,9 @@ It runs the compiler in-process and optionally exports HIR information for simpl
 functions and named structs in the original Java-compatible JSON format, plus a
 readable summary. It also exports optimized MIR control flow and control
 dependencies, and provides experimental opt-in block instrumentation.
-The original Java search loop and branch-distance instrumentation are not yet
-ported; the feedback example uses a tiny test-only boundary-value generator.
+It also measures distances for simple i32 comparisons and derives initial
+branch-goal fitness values. The original Java search loop is not yet ported;
+the feedback examples use test-only boundary-value inputs.
 The original 2022 implementation below remains unchanged as a reference.
 
 From the repository root:
@@ -21,6 +22,7 @@ make driver
 make test-driver
 make analyze-example
 make feedback-example
+make distance-example
 ```
 
 These targets do not require Java, Redis, PostgreSQL, or the Rust source submodule.

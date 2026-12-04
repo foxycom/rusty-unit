@@ -3,8 +3,9 @@
 This embeds `rustc_driver` from `nightly-2026-12-04`. By default it passes compilation
 through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, and
 experimental normal-flow block instrumentation for a small subset of Rust.
-The execution-feedback smoke test uses a tiny test-only generator; the original
-Java search loop and branch-distance instrumentation are not yet reconnected.
+The execution-feedback smoke test uses a tiny test-only generator. Initial i32
+comparison distances and branch-goal fitness are available; the original Java
+search loop is not yet reconnected.
 The original compiler implementation and its 2022 toolchain remain in the parent
 directory as a reference.
 
@@ -17,6 +18,7 @@ make driver
 make test-driver
 make analyze-example
 make feedback-example
+make distance-example
 ```
 
 Alternatively, run inside this directory:
@@ -172,7 +174,8 @@ DynaMOSA, general-purpose test generation, generated oracles, or branch distance
 
 Instrumentation is off by default. To try it on an appropriate scratch crate:
 
-- Copy `runtime/monitor.rs` into its source as `rusty_monitor.rs` and declare
+- Copy `runtime/monitor.rs` into its source as `rusty_monitor.rs`, copy
+  `runtime/branch_distance.rs` beside it as `branch_distance.rs`, and declare
   `pub mod rusty_monitor;`. Generated tests should call `set_test_id` before SUT calls.
 - Set `RU_INSTRUMENT=1`, `RU_CRATE_NAME`, `RU_TRACE_FILE`, and the wrapper path when
   running `cargo +nightly-2026-12-04 test`. Use a separate `CARGO_TARGET_DIR` from
@@ -184,7 +187,7 @@ The provider wraps the compiler's original optimized-MIR provider and inserts a
 monitor call before each normal basic block of supported free functions. Cleanup
 blocks, `rusty_monitor`, and the conventional generated-test module `rusty_tests`
 are excluded. Instrumented builds disable rustc's incremental query cache.
-The supplied runtime writes synchronized lines of `test_id function_id block_id`;
+The supplied runtime writes synchronized block lines of `test_id function_id block_id`;
 trace IDs are derived from crate and function names, not rustc definition indices.
 Unavailable output is reported on stderr. The monitor is deliberately non-panicking
 on I/O/lock errors; such errors mean the coverage run is incomplete and must not
@@ -197,6 +200,50 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Add branch-distance feedback and extend the supported HIR subset as needed, then
+Extend branch-distance feedback and the supported HIR subset as needed, then
 adapt the MIR interchange data and reattach the Java search algorithms. The current
 smoke generator is test scaffolding, not a replacement for the research algorithms.
+
+## First branch-distance and fitness milestone
+
+`make distance-example` analyzes and instruments a comparison fixture, executes
+the same assertion-based test with and without instrumentation, and validates
+the resulting distances and fitness values. For a nested goal, the reported
+`(approach_level, raw_distance)` sequence is `(1,21), (1,2), (1,1), (0,5), (0,0)`.
+Its normalized fitness strictly decreases to zero as inputs approach and reach
+the target. This checks execution feedback, not a full search algorithm.
+
+Supported numeric predicates are `==`, `!=`, `<`, `<=`, `>`, and `>=` on plain
+`i32` locals/constants feeding a boolean switch in the same MIR block. Copies
+and boolean negation are followed within that block. Operand values are captured
+at the comparison, before later mutation or `StorageDead`, not reloaded at the
+switch. Unmodeled writes/effects abandon provenance. Other boolean switches use
+explicitly marked binary 0/1 feedback, including unsupported operand types and
+cross-block provenance. Integer `match` switches are not distance-instrumented yet.
+
+Arithmetic is shared between the driver tests and the small std-only runtime.
+Operands are widened to `i64`; raw distances stay exact `u64` integers, including
+the maximum `i32` distance of 2^32. No floating-point conversion occurs until
+fitness normalization. The runtime verifies that the predicate agrees with the
+actual switch outcome; inconsistent provenance falls back to binary feedback.
+
+The MIR JSON adds boolean `branches` with source and true/false target blocks,
+strategy, operator and negation, plus labeled CDG `requirements`. These are additive
+fields in MIR schema version 1; the HIR JSON contract remains unchanged.
+In addition to block records, traces now contain:
+
+```text
+branch test_id function_id source_block true_target false_target d_true d_false precise
+```
+
+`precise` is 1 for numeric comparison feedback and 0 for binary fallback. The
+feedback parser validates record structure, distance bounds and outcomes. Per-test
+repeated observations are minimized separately for each desired branch outcome.
+
+The compiler-independent `feedback::branch_fitness` returns approach level, raw
+distance, precision and `approach_level + d/(d+1)`. A directly evaluated predicate
+has approach level zero. For an unevaluated predicate, only an unambiguous acyclic
+chain of labeled boolean control prerequisites is currently supported. Ambiguous
+dependencies, unobserved loops, mismatched targets, or missing/inconsistent traces
+return `None`, not an invented fitness value. General CFG fitness and the original
+Java algorithm integration remain future work.
