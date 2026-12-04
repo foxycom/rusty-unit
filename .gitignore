@@ -1,7 +1,17 @@
-## Core latex/pdflatex auxiliary files:
+# Private thesis documents, including their historical locations.
 /publishing/
 /latex/
+/presentations/
+/thesis.tex
+/bibliography.bib
+/acronyms.tex
+/expose.tex
+/concept-presentation.pdf
 
+# Generated Java build output.
+/tools/metrics-parser/build/
+
+## Core latex/pdflatex auxiliary files:
 *.aux
 *.lof
 *.log
