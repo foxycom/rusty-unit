@@ -1,0 +1,10 @@
+[package]
+name = "hir-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hir-dependency = { path = "dependency" }
+
+[workspace]

@@ -1,18 +1,46 @@
 #![feature(rustc_private)]
 
+extern crate rustc_abi;
 extern crate rustc_driver;
+extern crate rustc_hir;
 extern crate rustc_interface;
+extern crate rustc_middle;
+extern crate rustc_span;
+
+mod hir;
+mod model;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-struct CompilerCallbacks;
+struct CompilerCallbacks {
+    hir: Option<hir::Options>,
+    error: Option<String>,
+}
 
 impl rustc_driver::Callbacks for CompilerCallbacks {
     fn config(&mut self, config: &mut rustc_interface::interface::Config) {
         // Change only the fallback. rustc still parses explicit --sysroot options,
         // including options in response files, and handles all other flags itself.
         config.opts.sysroot.default = env!("RUSTY_UNIT_SYSROOT").into();
+    }
+
+    fn after_analysis<'tcx>(
+        &mut self,
+        _compiler: &rustc_interface::interface::Compiler,
+        tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    ) -> rustc_driver::Compilation {
+        if let Some(options) = &self.hir {
+            if !tcx.sess.opts.test
+                && tcx.crate_name(rustc_span::def_id::LOCAL_CRATE).as_str() == options.crate_name
+            {
+                if let Err(error) = options.write(tcx) {
+                    self.error = Some(error);
+                    return rustc_driver::Compilation::Stop;
+                }
+            }
+        }
+        rustc_driver::Compilation::Continue
     }
 }
 
@@ -49,6 +77,13 @@ fn compiler_args() -> Result<Vec<String>, String> {
 }
 
 fn main() -> ExitCode {
+    let hir = match hir::Options::from_env() {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("rusty-unit-driver: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let args = match compiler_args() {
         Ok(args) => args,
         Err(error) => {
@@ -58,6 +93,13 @@ fn main() -> ExitCode {
     };
 
     rustc_driver::catch_with_exit_code(|| {
-        rustc_driver::compiler_entrypoint(&args, &mut CompilerCallbacks);
+        let mut callbacks = CompilerCallbacks { hir, error: None };
+        rustc_driver::compiler_entrypoint(&args, &mut callbacks);
+        if let Some(error) = callbacks.error {
+            eprintln!("rusty-unit-driver: HIR: {error}");
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
     })
 }

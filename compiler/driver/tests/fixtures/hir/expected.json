@@ -1,0 +1,94 @@
+{
+  "name": "hir_fixture",
+  "impls": {},
+  "callables": [
+    {
+      "StructInit": {
+        "params": [
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": "x"},
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": "y"}
+        ],
+        "return_type": {"Struct": {"name": "Point", "generics": [], "is_local": true}},
+        "src_file_path": "src/lib.rs",
+        "is_public": true
+      }
+    },
+    {
+      "StructInit": {
+        "params": [
+          {"ty": {"Prim": {"Uint": "U32"}}, "mutable": false, "name": "count"},
+          {"ty": {"Prim": "Bool"}, "mutable": false, "name": "enabled"}
+        ],
+        "return_type": {"Struct": {"name": "Secret", "generics": [], "is_local": true}},
+        "src_file_path": "src/lib.rs",
+        "is_public": false
+      }
+    },
+    {
+      "Function": {
+        "name": "add",
+        "params": [
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": null},
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": null}
+        ],
+        "return_type": {"Prim": {"Int": "I32"}},
+        "src_file_path": "src/lib.rs",
+        "is_public": true,
+        "generics": [],
+        "global_id": "add"
+      }
+    },
+    {
+      "Function": {
+        "name": "make",
+        "params": [
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": null},
+          {"ty": {"Prim": {"Int": "I32"}}, "mutable": false, "name": null}
+        ],
+        "return_type": {"Struct": {"name": "Point", "generics": [], "is_local": true}},
+        "src_file_path": "src/lib.rs",
+        "is_public": true,
+        "generics": [],
+        "global_id": "make"
+      }
+    },
+    {
+      "Function": {
+        "name": "mutate",
+        "params": [
+          {"ty": {"Ref": [{"Struct": {"name": "Point", "generics": [], "is_local": true}}, true]}, "mutable": true, "name": null},
+          {"ty": {"Ref": [{"Prim": "Str"}, false]}, "mutable": false, "name": null}
+        ],
+        "return_type": {"Prim": "Bool"},
+        "src_file_path": "src/lib.rs",
+        "is_public": true,
+        "generics": [],
+        "global_id": "mutate"
+      }
+    },
+    {
+      "Function": {
+        "name": "nested::echo",
+        "params": [
+          {"ty": {"Prim": {"Uint": "U32"}}, "mutable": false, "name": null}
+        ],
+        "return_type": {"Prim": {"Uint": "U32"}},
+        "src_file_path": "src/nested.rs",
+        "is_public": true,
+        "generics": [],
+        "global_id": "nested__echo"
+      }
+    },
+    {
+      "Function": {
+        "name": "no_return",
+        "params": [],
+        "return_type": null,
+        "src_file_path": "src/lib.rs",
+        "is_public": false,
+        "generics": [],
+        "global_id": "no_return"
+      }
+    }
+  ]
+}

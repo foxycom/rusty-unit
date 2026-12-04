@@ -4,20 +4,26 @@
   
 # Modernization: compiler driver
 
-The first modernization milestone is an isolated compiler driver in
+The modern compiler driver lives in
 [`compiler/driver`](compiler/driver/README.md), pinned to `nightly-2026-12-04`.
-It runs the compiler in-process without analysis or instrumentation. The original
-2022 implementation below remains unchanged and is not yet ported.
+It runs the compiler in-process and optionally exports HIR information for simple
+functions and named structs in the original Java-compatible JSON format.
+MIR analysis, instrumentation, and end-to-end test generation are not yet ported.
+The original 2022 implementation below remains unchanged as a reference.
 
 From the repository root:
 
 ```sh
 make driver
 make test-driver
+make analyze-example
 ```
 
 These targets do not require Java, Redis, PostgreSQL, or the Rust source submodule.
 Rustup installs the pinned toolchain and its components on first use.
+The example writes `compiler/driver/target/hir-example.json` without changing the
+fixture's source files. See the [driver guide](compiler/driver/README.md) for the
+supported subset and analysis options.
 
 # Original implementation: How To
 
