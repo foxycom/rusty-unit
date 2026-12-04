@@ -1,0 +1,17 @@
+[package]
+name = "rusty-unit-driver"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The modern RustyUnit compiler entry point"
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[[bin]]
+name = "rusty-unit-driver"
+path = "src/main.rs"
+test = false
+
+# Keep the migration independent of the legacy compiler package above us.
+[workspace]

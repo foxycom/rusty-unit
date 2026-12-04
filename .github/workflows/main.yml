@@ -1,27 +1,29 @@
-name: Build LaTeX document
+name: Compiler driver
 on:
-  # Triggers the workflow on push or pull request events but only for the main branch
   push:
-    branches: [ main ]
-  # Allows you to run this workflow manually from the Actions tab
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  build_latex:
-    runs-on: ubuntu-latest
+  driver:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: compiler/driver
     steps:
-      - name: Set up Git repository
-        uses: actions/checkout@v2
-      - name: Compile LaTeX document
-        uses: xu-cheng/latex-action@v2
-        with:
-          root_file: document.tex
-          working_directory: latex
-          latexmk_use_lualatex: true
-          extra_fonts: |
-            fonts/*.ttf
-            fonts/*.otf
-      - name: Pull PDF
-        uses: actions/upload-artifact@v2
-        with:
-          name: PDF
-          path: latex/document.pdf
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain and components
+        run: rustup show active-toolchain
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Build driver
+        run: cargo build --locked
+      - name: Run smoke tests
+        run: cargo test --locked

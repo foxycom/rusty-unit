@@ -2,7 +2,24 @@
 
 
   
-# How To
+# Modernization: compiler driver
+
+The first modernization milestone is an isolated compiler driver in
+[`compiler/driver`](compiler/driver/README.md), pinned to `nightly-2026-12-04`.
+It runs the compiler in-process without analysis or instrumentation. The original
+2022 implementation below remains unchanged and is not yet ported.
+
+From the repository root:
+
+```sh
+make driver
+make test-driver
+```
+
+These targets do not require Java, Redis, PostgreSQL, or the Rust source submodule.
+Rustup installs the pinned toolchain and its components on first use.
+
+# Original implementation: How To
 
 ## Prerequisites
 To use RustyUnit, you need a few things to be installed on your machine:
