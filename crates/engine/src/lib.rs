@@ -1,5 +1,6 @@
 //! Native batch search pipeline. No Java, database or rustc_private.
 
+mod crossover;
 mod methods;
 mod mutation;
 mod seeding;
@@ -36,6 +37,7 @@ pub enum Algorithm {
     RandomSearch,
     ConstantSeeding,
     CallableSeeding,
+    Crossover,
     ScalarMutation,
     StructuralMutation,
 }
@@ -46,6 +48,7 @@ impl Algorithm {
             Self::RandomSearch => "random-search",
             Self::ConstantSeeding => "constant-seeding",
             Self::CallableSeeding => "callable-seeding",
+            Self::Crossover => "crossover",
             Self::ScalarMutation => "scalar-mutation",
             Self::StructuralMutation => "structural-mutation",
         }
@@ -60,10 +63,11 @@ impl std::str::FromStr for Algorithm {
             "random-search" => Ok(Self::RandomSearch),
             "constant-seeding" => Ok(Self::ConstantSeeding),
             "callable-seeding" => Ok(Self::CallableSeeding),
+            "crossover" => Ok(Self::Crossover),
             "scalar-mutation" => Ok(Self::ScalarMutation),
             "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, scalar-mutation or structural-mutation"
+                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, crossover, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -81,6 +85,8 @@ pub struct Candidate {
     pub type_argument: Option<ScalarArgument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub donor_id: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -298,7 +304,9 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
         ("RU_MIR_OUTPUT", mir_path.display().to_string()),
     ];
-    if algorithm == Algorithm::ConstantSeeding {
+    let uses_constant_seeds =
+        matches!(algorithm, Algorithm::ConstantSeeding | Algorithm::Crossover);
+    if uses_constant_seeds {
         analysis_env.push(("RU_MIR_COMPARISON_CONSTANTS", "1".into()));
     }
     runner.run("analysis", &["check", "--offline", "--lib"], &analysis_env)?;
@@ -603,7 +611,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     let mut programs: Vec<SavedProgram> = Vec::with_capacity(config.samples);
     let mut schema_version = 2;
     let mut rendered = BTreeMap::new();
-    let seeds: Vec<_> = if algorithm == Algorithm::ConstantSeeding && mir.schema_version == 2 {
+    let seeds: Vec<_> = if uses_constant_seeds && mir.schema_version == 2 {
         functions
             .iter()
             .map(|target| {
@@ -631,8 +639,9 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     } else {
         Vec::new()
     };
-    // Factory input draws must not shift the baseline's random stream.
+    // Operator draws must not shift the baseline's random stream.
     let mut factory_random = Random::new(config.seed ^ 0xD5F9_367C_A5E1_410B);
+    let mut crossover_random = Random::new(config.seed ^ 0xAB8E_25C7_F643_D019);
     for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
         let id = index as u64 + 1;
         let target_index = index % functions.len();
@@ -642,6 +651,26 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             .and_then(Option::as_ref)
             .filter(|_| visit % 2 == 0);
         let type_argument = generics.get(&target.name).map(|entry| entry.type_argument);
+        let accepts = |proposal: &TestCase| {
+            proposal
+                .validate_with_catalogs(&signatures, &structs, &methods, &generics)
+                .is_ok()
+        };
+        let crossed = if algorithm == Algorithm::Crossover && visit >= 2 {
+            let parent = index - functions.len();
+            let donor = parent - functions.len();
+            crossover::combine(
+                &programs[parent].program,
+                &programs[donor].program,
+                &target.name,
+                &mut crossover_random,
+                accepts,
+            )
+            .map(|program| (program, candidates[parent].id, candidates[donor].id))
+        } else {
+            None
+        };
+        let donor_id = crossed.as_ref().map(|(_, _, donor)| *donor);
         let parent_index = if matches!(
             algorithm,
             Algorithm::ScalarMutation | Algorithm::StructuralMutation
@@ -662,9 +691,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                             .iter()
                             .filter_map(Statement::call_path)
                             .any(|path| path == target.name)
-                            && proposal
-                                .validate_with_catalogs(&signatures, &structs, &methods, &generics)
-                                .is_ok()
+                            && accepts(proposal)
                     });
                 if let Some(program) = changed {
                     let arguments = mutation::scalar_slots(&program);
@@ -688,37 +715,44 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 (program, arguments, parent_id)
             }
         } else {
+            // Consume the same baseline draws even when crossover succeeds.
             let mut arguments: Vec<_> = target.layout.iter().map(|ty| random.scalar(ty)).collect();
             if let Some(seeds) = seeds.get(target_index) {
                 seeds.apply(visit, &mut arguments);
             }
-            let program = if let Some(seed) = callable_seed {
-                seed.apply(&mut arguments, &mut factory_random);
-                TestCase::from_factory_inputs(
-                    &target.name,
-                    &arguments,
-                    &signatures,
-                    &structs,
-                    &methods,
-                    seed.factory,
-                )?
-            } else if type_argument.is_some() {
-                TestCase::from_generic_inputs(&target.name, &arguments, &generics)?
-            } else if target.method_chain.is_empty() {
-                TestCase::from_inputs(&target.name, &arguments, &signatures, &structs)?
+            if let Some((program, parent, _)) = crossed {
+                let arguments = mutation::scalar_slots(&program);
+                (program, arguments, Some(parent))
             } else {
-                methods::program(&target.method_chain, &arguments, &methods)?
-            };
-            (program, arguments, None)
+                let program = if let Some(seed) = callable_seed {
+                    seed.apply(&mut arguments, &mut factory_random);
+                    TestCase::from_factory_inputs(
+                        &target.name,
+                        &arguments,
+                        &signatures,
+                        &structs,
+                        &methods,
+                        seed.factory,
+                    )?
+                } else if type_argument.is_some() {
+                    TestCase::from_generic_inputs(&target.name, &arguments, &generics)?
+                } else if target.method_chain.is_empty() {
+                    TestCase::from_inputs(&target.name, &arguments, &signatures, &structs)?
+                } else {
+                    methods::program(&target.method_chain, &arguments, &methods)?
+                };
+                (program, arguments, None)
+            }
         };
         schema_version = schema_version.max(program.schema_version);
-        // Validate every program after mutation, before recording it or using
+        // Validate every program after editing, before recording it or using
         // it as a parent. Execution and archive replay use the same Rust text.
         rendered.insert(
             id,
             program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
-        let call_sequence = if callable_seed.is_some()
+        let call_sequence = if donor_id.is_some()
+            || callable_seed.is_some()
             || (algorithm == Algorithm::StructuralMutation && !target.method_chain.is_empty())
         {
             program
@@ -744,9 +778,17 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             call_sequence,
             type_argument,
             parent_id,
+            donor_id,
         });
     }
-    let uses_methods = candidates.iter().any(|case| !case.call_sequence.is_empty());
+    let uses_methods = programs.iter().any(|case| {
+        case.program.statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::AssociatedCall { .. } | Statement::GenericAssociatedCall { .. }
+            )
+        })
+    });
     let compatible_structs: BTreeMap<_, _> = structs
         .iter()
         .filter(|(key, _)| schema_version >= 6 || !generic_struct_keys.contains(*key))

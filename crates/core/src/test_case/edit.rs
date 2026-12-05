@@ -4,6 +4,44 @@ use std::collections::BTreeSet;
 use super::{Statement, TestCase, ValueId};
 
 impl TestCase {
+    /// Keep a nonempty prefix and append a nonempty suffix of another valid
+    /// parent. Neither fragment can split a scope or depend on omitted values.
+    /// Revalidate the combined program against the callable catalogs before use.
+    pub fn crossover_at(
+        &self,
+        prefix_end: usize,
+        donor: &Self,
+        suffix_start: usize,
+        statement_limit: usize,
+    ) -> Option<Self> {
+        let prefix = self.statements.get(..prefix_end)?;
+        let suffix = donor.statements.get(suffix_start..)?;
+        if prefix.is_empty()
+            || suffix.is_empty()
+            || prefix.len().checked_add(suffix.len())? > statement_limit
+            || !balanced_scopes(prefix)
+            || !balanced_scopes(suffix)
+        {
+            return None;
+        }
+        let omitted: BTreeSet<_> = donor.statements[..suffix_start]
+            .iter()
+            .filter_map(Statement::result)
+            .collect();
+        if suffix.iter().any(|statement| statement.uses_any(&omitted)) {
+            return None;
+        }
+        let prefix = Self {
+            schema_version: self.schema_version,
+            statements: prefix.to_vec(),
+        };
+        let suffix = Self {
+            schema_version: donor.schema_version,
+            statements: suffix.to_vec(),
+        };
+        prefix.insert_independent(prefix_end, &suffix, statement_limit)
+    }
+
     /// Insert a self-contained fragment with fresh value IDs. The caller must
     /// still validate the combined program.
     pub fn insert_independent(
@@ -59,6 +97,19 @@ impl TestCase {
             statements,
         })
     }
+}
+
+fn balanced_scopes(statements: &[Statement]) -> bool {
+    let mut depth = 0usize;
+    for statement in statements {
+        match statement {
+            Statement::BeginScope => depth += 1,
+            Statement::EndScope if depth == 0 => return false,
+            Statement::EndScope => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 impl Statement {

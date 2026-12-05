@@ -58,14 +58,15 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: bounded constant and constructor/callable seeding (5c).
-The obsolete metrics tools have been retired. Resume with validated crossover.
+Last completed milestone: bounded, validated crossover (5d).
+The obsolete metrics tools have been retired. Resume with per-candidate
+evaluation feedback and fixed-target selection/non-dominated sorting.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Use `make seeding-example` and
-`make callable-seeding-example` alongside the mutation, method, borrow and generic demos.
+test count for future milestones. Use `make crossover-example` alongside the
+seeding, mutation, method, borrow and generic demos.
 
 For every implementation slice:
 
@@ -224,10 +225,20 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   by-value consumer, including an exact concrete generic type.
   `make callable-seeding-example` covers 9/9 normal-flow blocks with either
   seeding policy versus 7/9 with random search at the same seed and budget.
+- **5d — Implemented: bounded validated crossover.** Splice a prefix and an
+  independent suffix from two earlier candidates for the same target. Reject
+  split scopes, missing definitions and programs exceeding 256 statements;
+  preserve the primary call and revalidate types and ownership. On rejection,
+  use the constant-seeding candidate at the same budget position, without a
+  retry. Both parents and the resulting call order are recorded on success.
+  At seed 42 and 24 candidates, `make crossover-example` covers 8/8
+  normal-flow blocks versus 7/8 with constant seeding alone; the additional
+  block requires two distinct calls in one test.
 
-Continue with type-safe crossover, validating every edited program. Compare against seeded
-random search under identical candidate budgets. Only then add dynamic target
-selection, non-dominated sorting and DynaMOSA's archive/selection logic.
+Continue with per-candidate evaluation feedback and fixed-target selection and
+non-dominated sorting. Then add dynamic target activation and DynaMOSA's
+archive/selection logic. Keep comparisons against seeded random search under
+identical candidate budgets.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
 reference operator cases captured from Java before retiring those components.
 
@@ -289,8 +300,10 @@ references, not an alternate supported application.
   reproducible equal-budget comparison, unchanged unseeded draws, and archive
   replay. Factory tests check actual call order, exact concrete types, and move
   validation.
+- `crates/engine/tests/search/crossover.rs`: equal budgets, deterministic
+  two-parent lineage and fallback, actual call order, and replay of an archived child.
 - `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
-  removal of dependent statements, and preserved scope delimiters.
+  removal of dependent statements, and crossover with closed scopes and dependencies.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
   Re-run the primitive, struct, method, borrow, generic, generic-struct and
   generic-method and mutation CLI examples when generation/execution

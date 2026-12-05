@@ -85,6 +85,24 @@ the existing associated-call IR (version 3, or 7 for concrete generic owners).
 Use `make callable-seeding-example` for an equal-budget comparison against
 random search and constant seeding.
 
+### Validated crossover
+
+`--algorithm crossover` starts each target with the same two candidates as
+`constant-seeding`. Each later visit tries one splice: keep a prefix of the
+most recent candidate and append a suffix from the preceding candidate for the
+same target. A prefix must retain the primary call. The fragments cannot split
+scopes or use definitions from discarded statements, and donor value IDs are
+remapped before type and ownership validation. No cross-parent value rebinding
+is attempted. Whole fragments are allowed when short tests lack internal cuts.
+
+A rejected or oversized splice (over 256 statements) uses the constant-seeding
+candidate for that slot, without retrying the splice. Successful
+children record `parent_id` and the optional `donor_id` in the summary, along
+with actual call order and literal slots. This is additive metadata; no IR
+schema changes are required. The batch still uses no execution feedback to
+choose parents. `make crossover-example` compares the two algorithms with
+identical seeds and candidate budgets.
+
 ## Run directory
 
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy. The opt-in

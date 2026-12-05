@@ -113,3 +113,47 @@ fn deleting_a_definition_removes_transitive_users_but_keeps_scope_pairs() {
         [Statement::BeginScope, Statement::EndScope]
     );
 }
+
+#[test]
+fn crossover_swaps_closed_scoped_fragments_and_rejects_split_dependencies() {
+    let (parent, signatures, structs) = fixture();
+    let size = parent.statements.len();
+    let fragment = |value| {
+        let mut fragment = parent.clone();
+        fragment.statements[0] = Statement::Literal {
+            result: ValueId(0),
+            value: Literal::I32(value),
+        };
+        fragment
+    };
+    let left = parent
+        .insert_independent(size, &fragment(11), size * 2)
+        .unwrap();
+    let donor = fragment(23)
+        .insert_independent(size, &fragment(-9), size * 2)
+        .unwrap();
+    let child = left.crossover_at(size, &donor, size, size * 2).unwrap();
+    assert_eq!(child.statements.len(), size * 2);
+    assert_eq!(child.statements[..size], parent.statements);
+    assert_eq!(
+        child.statements[size],
+        Statement::Literal {
+            result: ValueId(8),
+            value: Literal::I32(-9),
+        }
+    );
+    child.validate_with_structs(&signatures, &structs).unwrap();
+    assert!(
+        left.crossover_at(size, &donor, size, size * 2 - 1)
+            .is_none()
+    );
+    assert!(left.crossover_at(4, &donor, size, size * 2).is_none());
+    assert!(
+        left.crossover_at(size, &donor, size + 4, size * 2)
+            .is_none()
+    );
+    assert!(
+        left.crossover_at(size, &donor, size + 2, size * 2)
+            .is_none()
+    );
+}

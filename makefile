@@ -3,7 +3,7 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example crossover-example
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
@@ -40,6 +40,15 @@ callable-seeding-example: engine
 			--crate crates/engine/examples/callable-seeding --output "$$run_root/$$algorithm" --seed 42 --samples 12 || exit $$?; \
 	done && \
 	printf 'Summaries: %s/{random-search,constant-seeding,callable-seeding}/summary.json\n' "$$run_root"
+
+crossover-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/crossover-example.XXXXXX") && \
+	for algorithm in constant-seeding crossover; do \
+		printf '%s (seed 42, 24 candidates): ' "$$algorithm"; \
+		./compiler/driver/target/debug/rusty-unit search --algorithm "$$algorithm" \
+			--crate crates/engine/examples/crossover --output "$$run_root/$$algorithm" --seed 42 --samples 24 || exit $$?; \
+	done && \
+	printf 'Summaries: %s/{constant-seeding,crossover}/summary.json\n' "$$run_root"
 
 driver:
 	cargo build --locked -p rusty-unit-driver
