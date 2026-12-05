@@ -60,7 +60,7 @@ run() {
 }
 
 run quick-xml 0.42.0 48 2 --parser-corpus "$repo/experiments/quick-xml-expectations.json"
-run time 0.3.55 48 4 --enum-method-checks "$repo/experiments/time-enum-method-checks.json"
+run time 0.3.55 48 6 --enum-method-checks "$repo/experiments/time-enum-method-checks.json"
 run humantime 2.4.0 96 0 --parser-corpus "$repo/experiments/humantime-corpus.json"
 jq -s '{schema_version: 2, runs: .}' \
     "$run_root"/{quick-xml,time,humantime}/replay-report.json > "$run_root/replay-report.json"

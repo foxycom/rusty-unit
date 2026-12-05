@@ -3,13 +3,17 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example crossover-example selection-example dynamosa-example real-crates
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example crossover-example selection-example dynamosa-example real-crates compare-enum-sampling
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
 
 real-crates: engine
 	bash experiments/real-crates.sh "$(CRATES_DIR)"
+
+compare-enum-sampling: export CARGO_NET_OFFLINE = true
+compare-enum-sampling: engine
+	bash experiments/compare-enum-sampling.sh "$(CRATES_DIR)"
 
 search-example: engine
 	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/search-example.XXXXXX") && \

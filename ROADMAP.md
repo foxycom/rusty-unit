@@ -510,7 +510,8 @@ The [Quick-XML checks](experiments/quick-xml-expectations.json) now assert that
 `unescape("a &amp; b")` returns the exact text `a & b`, not just `Ok`.
 The [Time checks](experiments/time-enum-method-checks.json) keep the two
 February assertions and also pin `Month::next(December)` to January and
-`Month::previous(January)` to December. The compiler verifies the return
+`Month::previous(January)` to December, plus the Sunday → Monday and
+Monday → Sunday transitions on `Weekday`. The compiler verifies the return
 types. IR v13 stores the exact text and variant assertions, which are kept
 in the archive even when they add no new block coverage. Borrowed receivers,
 trait methods and wider return-value support remain separate.
@@ -519,18 +520,38 @@ Time's block total grows from 6 to 56 because the run now includes the
 `next` and `previous` bodies on both `Month` and `Weekday`; the two totals
 describe different sets of functions.
 
-On the same seven bodies, the default `--enum-sampling distinct` now tries
-each receiver variant before repeating. The four explicit Time checks are
-unchanged. With seed 42 and 48 candidates, the previous
-`--enum-sampling random` policy covers 36/56 blocks versus 41/56 with the
-distinct policy. For an equal-budget comparison, run the same Time release
-with `--algorithm dynamosa --enum-method-checks experiments/time-enum-method-checks.json`
-and change only `--enum-sampling`. Compare the maps in
-`coverage-by-function.json`, not totals from different sets of bodies.
+### Local enum sampling comparison
 
-At seed 7 and 48 candidates the same comparison was 34/56 versus 41/56.
-At seed 42 and 96 candidates it was 44/56 versus 52/56; the distinct policy
-tried all 12 months in each of the two month transition methods.
+Run the [comparison script](experiments/compare-enum-sampling.sh) with the
+same unpacked `time 0.3.55` release and cached dependencies:
+
+```sh
+make compare-enum-sampling CRATES_DIR=/path/to/unpacked-releases
+```
+
+The target runs offline. It compares DynaMOSA's `random` and `distinct` enum
+policies at seed 42 with 48 and 96 candidates and seed 7 with 48 candidates.
+Both policies receive the same six explicit checks. The output
+`comparison.json` reports per-function block coverage, visits, and the number
+of distinct enum input variants using the parameter position from MIR. The
+runner rejects pairs with different target sets, per-target budgets, or
+archived checks.
+
+| Seed | Candidate budget | Random blocks | Distinct blocks |
+| ---: | ---: | ---: | ---: |
+| 42 | 48 | 34/56 | 41/56 |
+| 7 | 48 | 35/56 | 41/56 |
+| 42 | 96 | 43/56 | 52/56 |
+
+The four remaining blocks in the fully sampled Time transition methods are
+not missing unit-test cases. In each of `Month::next`, `Month::previous`,
+`Weekday::next`, and `Weekday::previous`, entry block `bb0` switches on
+`discriminant(self)` and the only unobserved block is its `otherwise` target
+`bb1`, whose MIR terminator is `Unreachable`. The explicit arms cover
+discriminants 1–12 for `Month` and 0–6 for `Weekday`, exhausting the valid
+receiver values. The reported denominator remains the raw normal-flow CFG
+count for comparability; it does not claim that every CFG block has valid
+inputs.
 
 ## Deferred decision: serverless experiment storage
 

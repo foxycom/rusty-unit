@@ -8,5 +8,11 @@
   ],
   "month::Month::previous": [
     { "variant": "January", "expect": "December" }
+  ],
+  "weekday::Weekday::next": [
+    { "variant": "Sunday", "expect": "Monday" }
+  ],
+  "weekday::Weekday::previous": [
+    { "variant": "Monday", "expect": "Sunday" }
   ]
 }
