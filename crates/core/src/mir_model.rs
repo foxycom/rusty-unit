@@ -27,6 +27,9 @@ pub struct Analysis {
     /// Compiler-checked free functions taking a local unit enum and an i32.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub enum_targets: Signatures,
+    /// Public inherent methods with a local unit-enum receiver, i32 input and u8 output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enum_method_targets: Signatures,
 }
 
 #[derive(Deserialize, Serialize)]

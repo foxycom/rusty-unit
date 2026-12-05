@@ -477,6 +477,35 @@ passed and both archived tests replayed without instrumentation. Coverage was
 `time-core`. The inputs are limited to named unit variants of a local enum;
 there is no general enum generator or return-value oracle.
 
+### Reproducing the three release runs
+
+Use the unpacked releases `quick-xml-0.42.0`, `time-0.3.55` and
+`humantime-2.4.0` with their original lockfiles and cached Cargo dependencies.
+With `jq` installed, run:
+
+```sh
+CARGO_NET_OFFLINE=true make real-crates CRATES_DIR=/path/to/unpacked-releases
+```
+
+The [runner](experiments/real-crates.sh) uses DynaMOSA at seed 42, default
+features and budgets of 48, 48 and 96 candidates respectively. Its combined
+`replay-report.json` records versions, exercised targets, block coverage and
+how many archived tests passed without instrumentation. Each run also retains
+the raw diagnostics and the archive import manifest.
+
+| Release | Normal-flow blocks in selected bodies | Uninstrumented replay |
+| --- | ---: | ---: |
+| Quick-XML 0.42.0 | 41/53 | 7 passed |
+| Time 0.3.55 | 6/6 | 3 passed |
+| Humantime 2.4.0 | 171/179 | 28 passed |
+
+The [Time checks](experiments/time-enum-method-checks.json) exercise
+`Month::length(self, i32) -> u8` and require that February has 28 days in
+2023 and 29 in 2024. The compiler supplies the method and enum variant facts;
+the expected values are supplied by the corpus. IR v12 keeps both assertions
+in the archive even when one adds no new block coverage. Borrowed receivers,
+trait methods and wider return-value support remain separate.
+
 ## Deferred decision: serverless experiment storage
 
 Revisit whether PostgreSQL is necessary for experiment execution. The desired

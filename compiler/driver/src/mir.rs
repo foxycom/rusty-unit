@@ -38,6 +38,7 @@ impl Options {
         let mut result_string_targets = BTreeSet::new();
         let mut duration_result_string_targets = BTreeSet::new();
         let mut enum_targets = BTreeMap::new();
+        let mut enum_method_targets = BTreeMap::new();
         let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
             if let Some((name, source, output)) = crate::hir::string_target(tcx, item) {
@@ -64,6 +65,13 @@ impl Options {
                 function.src_file_path,
             ))
         });
+        let enum_methods = tcx.hir_crate_items(()).impl_items().filter_map(|item_id| {
+            let item = tcx.hir_impl_item(item_id);
+            let (name, source, signature) = crate::hir::enum_method_target(tcx, item)?;
+            let global_id = name.replace("::", "__");
+            enum_method_targets.insert(name.clone(), signature);
+            Some((item.owner_id.def_id, name, global_id, source))
+        });
         let associated = crate::associated::collect(tcx, false)
             .into_iter()
             .map(|(id, method)| {
@@ -77,6 +85,7 @@ impl Options {
             .into_iter()
             .map(|(id, target)| (id, target.path.clone(), target.path, target.src_file_path));
         for (def_id, name, global_id, src_file_path) in free
+            .chain(enum_methods)
             .chain(associated)
             .chain(generic)
             .chain(struct_consumers)
@@ -196,6 +205,7 @@ impl Options {
             result_string_targets,
             duration_result_string_targets,
             enum_targets,
+            enum_method_targets,
         };
         crate::output::write(
             &self.output,

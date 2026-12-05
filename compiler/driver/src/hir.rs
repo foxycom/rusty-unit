@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use rustc_hir::def::{CtorKind, DefKind};
-use rustc_hir::{Item, ItemKind, VariantData};
+use rustc_hir::{ImplItem, ImplItemImplKind, ImplItemKind, Item, ItemKind, VariantData};
 use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
 use rustc_span::def_id::{DefId, LOCAL_CRATE};
 use rustc_span::{FileName, Span, Symbol};
@@ -362,6 +362,60 @@ fn unit_enum(tcx: TyCtxt<'_>, id: DefId) -> Option<UnitEnum> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some(UnitEnum { path, variants })
+}
+
+/// Public inherent `fn(self, i32) -> u8` on a local unit enum.
+pub(crate) fn enum_method_target(
+    tcx: TyCtxt<'_>,
+    item: &ImplItem<'_>,
+) -> Option<(String, String, Signature)> {
+    let ImplItemKind::Fn(header, _) = item.kind else {
+        return None;
+    };
+    let id = item.owner_id.def_id.to_def_id();
+    if !matches!(item.impl_kind, ImplItemImplKind::Inherent { .. })
+        || !matches!(
+            tcx.associated_item(id).kind,
+            ty::AssocKind::Fn { has_self: true, .. }
+        )
+        || !tcx.visibility(id).is_public()
+        || item.span.from_expansion()
+        || header.header.is_unsafe()
+        || header.header.is_async()
+        || tcx.generics_of(id).count() != 0
+    {
+        return None;
+    }
+    let env = ty::TypingEnv::non_body_analysis(tcx, id);
+    let owner =
+        tcx.normalize_erasing_regions(env, tcx.type_of(tcx.parent(id)).instantiate_identity());
+    let TyKind::Adt(def, args) = owner.kind() else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let sig = tcx
+        .normalize_erasing_regions(env, tcx.fn_sig(id).instantiate_identity())
+        .skip_binder();
+    if sig.abi() != rustc_abi::ExternAbi::Rust
+        || sig.c_variadic()
+        || sig.inputs() != [owner, tcx.types.i32]
+        || sig.output() != tcx.types.u8
+    {
+        return None;
+    }
+    let ty = unit_enum(tcx, def.did())?;
+    let method = item.ident.name.as_str();
+    if !valid_path(method) {
+        return None;
+    }
+    let name = format!("{}::{method}", ty.path);
+    let signature = Signature {
+        parameters: vec![ValueType::UnitEnum(ty), ValueType::I32],
+        output: Output::CheckableU8,
+    };
+    Some((name, source_path(tcx, item.span).ok()?, signature))
 }
 
 /// Use the definition's crate-relative path, not an inferred re-export.

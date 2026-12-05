@@ -71,6 +71,7 @@ pub(crate) fn collect_with_skips(
             }
             match method_with_skips(tcx, item, skips) {
                 Ok(method) => methods.push((item.owner_id.def_id, method)),
+                Err(_) if crate::hir::enum_method_target(tcx, item).is_some() => {}
                 Err(reason) => skips.record(
                     SkipScope::Api,
                     "associated",

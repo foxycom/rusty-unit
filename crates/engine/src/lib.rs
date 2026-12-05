@@ -22,7 +22,7 @@ use rusty_unit_core::test_case::{
     Field, Output, ResultExpectation, Signature, Signatures, Statement, StructDefinition, Structs,
     TestCase, ValueType,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, String>;
@@ -46,7 +46,16 @@ pub struct CargoFeatures {
 pub struct SearchOptions {
     pub cargo_features: CargoFeatures,
     pub parser_corpus: Option<PathBuf>,
+    pub enum_method_checks: Option<PathBuf>,
     pub package: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EnumMethodCheck {
+    variant: String,
+    argument: i32,
+    expect: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +115,8 @@ pub struct Candidate {
     pub string_argument: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_result: Option<ResultExpectation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_u8: Option<u8>,
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
@@ -124,6 +135,10 @@ struct SavedProgram {
 }
 
 impl Candidate {
+    fn has_expectation(&self) -> bool {
+        self.expected_result.is_some() || self.expected_u8.is_some()
+    }
+
     fn expected_calls(&self) -> &[String] {
         if self.call_sequence.is_empty() {
             std::slice::from_ref(&self.function)
@@ -244,6 +259,12 @@ pub fn search_with_options(
         .map(|path| {
             read_json(path).map_err(|error| format!("parser corpus {}: {error}", path.display()))
         })
+        .transpose()?
+        .unwrap_or_default();
+    let enum_method_corpus: BTreeMap<String, Vec<EnumMethodCheck>> = options
+        .enum_method_checks
+        .as_ref()
+        .map(|path| read_json(path).map_err(|error| format!("enum method checks: {error}")))
         .transpose()?
         .unwrap_or_default();
     let driver = config
@@ -632,7 +653,7 @@ pub fn search_with_options(
             method_chain: Vec::new(),
         });
     }
-    for (name, signature) in &mir.enum_targets {
+    for (name, signature) in mir.enum_targets.iter().chain(&mir.enum_method_targets) {
         let body = bodies
             .get(name.as_str())
             .ok_or("missing enum target MIR body")?;
@@ -909,6 +930,50 @@ pub fn search_with_options(
     if options.parser_corpus.is_some() {
         write_json(&output.join("parser-corpus.json"), &json!(corpus))?;
     }
+    let mut enum_checks = BTreeMap::new();
+    for (name, checks) in &enum_method_corpus {
+        let Some(index) = functions
+            .iter()
+            .position(|target| target.name == *name && mir.enum_method_targets.contains_key(name))
+        else {
+            return Err(format!(
+                "enum method check target {name} is not an eligible enum method"
+            ));
+        };
+        if checks.is_empty() {
+            return Err(format!("enum method check target {name} has no checks"));
+        }
+        let visits = config
+            .samples
+            .saturating_sub(index)
+            .div_ceil(functions.len());
+        if checks.len() > visits {
+            return Err(format!(
+                "enum method check target {name} needs {} checked visits but the sample budget provides {visits}",
+                checks.len()
+            ));
+        }
+        let [ValueType::UnitEnum(ty), ValueType::I32] = functions[index].layout.as_slice() else {
+            return Err(format!("invalid enum method signature for {name}"));
+        };
+        let checked_inputs = checks
+            .iter()
+            .map(|check| {
+                let variant = ty
+                    .variants
+                    .iter()
+                    .position(|variant| variant == &check.variant)
+                    .ok_or_else(|| {
+                        format!("unknown variant {} for enum method {name}", check.variant)
+                    })?;
+                Ok(([variant as i32, check.argument], check.expect))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        enum_checks.insert(name.as_str(), checked_inputs);
+    }
+    if options.enum_method_checks.is_some() {
+        write_json(&output.join("enum-method-checks.json"), &enum_method_corpus)?;
+    }
     let mut originals = BTreeMap::new();
     for source in functions.iter().map(|f| &f.source).chain([&library_source]) {
         if !source.starts_with(&package_dir) {
@@ -1027,6 +1092,11 @@ pub fn search_with_options(
         } else {
             (None, None)
         };
+        let enum_checks_for_target = enum_checks
+            .get(target.name.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let enum_check = enum_checks_for_target.get(visit);
+        let can_edit = string_argument.is_none() && enum_check.is_none();
         let callable_seed = callable_seeds
             .get(target_index)
             .and_then(Option::as_ref)
@@ -1037,24 +1107,25 @@ pub fn search_with_options(
                 .validate_with_catalogs(&signatures, &structs, &methods, &generics)
                 .is_ok()
         };
-        let crossed =
-            if string_argument.is_none() && algorithm == Algorithm::Crossover && visit >= 2 {
-                let parent = index - functions.len();
-                let donor = parent - functions.len();
-                crossover::combine(
-                    &programs[parent].program,
-                    &programs[donor].program,
-                    &target.name,
-                    &mut crossover_random,
-                    accepts,
-                )
-                .map(|program| (program, candidates[parent].id, candidates[donor].id))
-            } else {
-                None
-            };
+        let crossed = if can_edit
+            && algorithm == Algorithm::Crossover
+            && visit >= enum_checks_for_target.len() + 2
+        {
+            let parent = index - functions.len();
+            let donor = parent - functions.len();
+            crossover::combine(
+                &programs[parent].program,
+                &programs[donor].program,
+                &target.name,
+                &mut crossover_random,
+                accepts,
+            )
+            .map(|program| (program, candidates[parent].id, candidates[donor].id))
+        } else {
+            None
+        };
         let donor_id = crossed.as_ref().map(|(_, _, donor)| *donor);
-        let selected_offspring = string_argument
-            .is_none()
+        let selected_offspring = can_edit
             .then(|| selection.parent(&target.name, (index - batch_start) / functions.len()))
             .flatten()
             .and_then(|parent_id| {
@@ -1065,10 +1136,12 @@ pub fn search_with_options(
                 mutation::change_scalar(&mut program, &mut selection_random)?;
                 accepts(&program).then_some((program, parent_id))
             });
-        let parent_index = if matches!(
-            algorithm,
-            Algorithm::ScalarMutation | Algorithm::StructuralMutation
-        ) {
+        let parent_index = if can_edit
+            && visit > enum_checks_for_target.len()
+            && matches!(
+                algorithm,
+                Algorithm::ScalarMutation | Algorithm::StructuralMutation
+            ) {
             index.checked_sub(functions.len())
         } else {
             None
@@ -1084,11 +1157,16 @@ pub fn search_with_options(
                 None => TestCase::from_string_input(&target.name, input.into(), &signatures)?,
             };
             (program, Vec::new(), None)
+        } else if let Some((inputs, expected)) = enum_check {
+            let program =
+                TestCase::from_checked_enum_method(&target.name, inputs, *expected, &signatures)?;
+            (program, inputs.to_vec(), None)
         } else if let Some(parent_index) = parent_index {
             let parent = &candidates[parent_index];
             let parent_program = &programs[parent_index].program;
             if algorithm == Algorithm::StructuralMutation {
-                let fragment = &programs[index % functions.len()].program;
+                let first_unchecked = target_index + enum_checks_for_target.len() * functions.len();
+                let fragment = &programs[first_unchecked].program;
                 let changed =
                     mutation::change_structure(parent_program, fragment, &mut random, |proposal| {
                         proposal
@@ -1179,6 +1257,7 @@ pub fn search_with_options(
             arguments,
             string_argument: string_argument.map(str::to_owned),
             expected_result,
+            expected_u8: enum_check.map(|(_, expected)| *expected),
             source: target
                 .source
                 .strip_prefix(&work)
@@ -1244,8 +1323,17 @@ pub fn search_with_options(
         .as_ref()
         .map_or_else(BTreeSet::new, dynamosa::DynamicSearch::representatives);
     for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
-        if let Some(expected) = candidate.expected_result {
+        if candidate.has_expectation() {
             if case.outcome != evaluation::CaseOutcome::Passed {
+                if let Some(expected) = candidate.expected_u8 {
+                    return Err(format!(
+                        "enum method check for {} did not pass (expected {expected}_u8, case_{}); inspect {}",
+                        candidate.function,
+                        candidate.id,
+                        output.join("evaluations.json").display()
+                    ));
+                }
+                let expected = candidate.expected_result.expect("checked candidate");
                 return Err(format!(
                     "parser check for {} with input {:?} did not pass (expected {expected:?}, case_{}); inspect {}",
                     candidate.function,
@@ -1357,6 +1445,7 @@ impl ProgramCatalogs<'_> {
             .filter(|(_, signature)| {
                 (schema_version >= 9 || signature.output != Output::ResultStatus)
                     && (schema_version >= 10 || signature.output != Output::ResultDuration)
+                    && (schema_version >= 12 || signature.output != Output::CheckableU8)
                     && signature.parameters.iter().all(|ty| match ty {
                         ValueType::GenericStruct(_) => schema_version >= 6,
                         ValueType::Str => schema_version >= 8,
@@ -1484,7 +1573,7 @@ fn write_archive_manifest(runner: &Runner, archive: &[Candidate]) -> Result<()> 
     let mut modules = BTreeMap::<&str, ModuleCases>::new();
     for case in archive {
         let cases = modules.entry(&case.source).or_default();
-        if case.expected_result.is_some() {
+        if case.has_expectation() {
             cases.behavior_checks.push(case.id);
         } else {
             cases.coverage_only.push(case.id);

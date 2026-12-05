@@ -118,6 +118,7 @@ impl Statement {
         match self {
             Self::Call { function, .. }
             | Self::AssertResult { function, .. }
+            | Self::AssertU8 { function, .. }
             | Self::GenericCall { function, .. }
             | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
             Self::GenericAssociatedCall {
@@ -139,7 +140,10 @@ impl Statement {
             | Self::GenericCall { result, .. }
             | Self::AssociatedCall { result, .. }
             | Self::GenericAssociatedCall { result, .. } => *result,
-            Self::BeginScope | Self::EndScope | Self::AssertResult { .. } => None,
+            Self::BeginScope
+            | Self::EndScope
+            | Self::AssertResult { .. }
+            | Self::AssertU8 { .. } => None,
         }
     }
 
@@ -161,9 +165,9 @@ impl Statement {
                 receiver.is_some_and(|id| values.contains(&id))
                     || arguments.iter().any(|id| values.contains(id))
             }
-            Self::Call { arguments, .. } | Self::GenericCall { arguments, .. } => {
-                arguments.iter().any(|id| values.contains(id))
-            }
+            Self::Call { arguments, .. }
+            | Self::GenericCall { arguments, .. }
+            | Self::AssertU8 { arguments, .. } => arguments.iter().any(|id| values.contains(id)),
             Self::Borrow { source, .. } => values.contains(source),
             Self::AssertResult { argument, .. } => values.contains(argument),
             Self::BeginScope
@@ -184,6 +188,11 @@ impl Statement {
             | Self::StringLiteral { result, .. }
             | Self::EnumVariant { result, .. } => shift(result)?,
             Self::AssertResult { argument, .. } => shift(argument)?,
+            Self::AssertU8 { arguments, .. } => {
+                for id in arguments {
+                    shift(id)?;
+                }
+            }
             Self::Borrow { result, source, .. } => {
                 shift(result)?;
                 shift(source)?;

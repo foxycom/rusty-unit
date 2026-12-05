@@ -592,6 +592,115 @@ pub fn unsupported(value: Data, _: i32) -> u8 {
 }
 
 #[test]
+fn enum_method_checks_pin_inputs_and_replay_explicit_results() {
+    let fixture = Fixture::new(
+        r#"
+mod calendar {
+    pub enum Month { February, March }
+    impl Month {
+        pub const fn length(self, year: i32) -> u8 {
+            match self {
+                Self::February if year == 2024 => 29,
+                Self::February => 28,
+                Self::March => 31,
+            }
+        }
+        pub fn static_call(month: Self, year: i32) -> u8 { month.length(year) }
+        pub fn borrowed(&self, _: i32) -> u8 { 0 }
+    }
+}
+"#,
+    );
+    let name = "calendar::Month::length";
+    let checks_file = fixture.0.join("checks.json");
+    let run = |run_name, checks: serde_json::Value, samples, algorithm| {
+        fs::write(&checks_file, serde_json::to_vec(&checks).unwrap()).unwrap();
+        let mut config = fixture.config(run_name);
+        config.samples = samples;
+        rusty_unit_engine::search_with_options(
+            config,
+            algorithm,
+            rusty_unit_engine::SearchOptions {
+                enum_method_checks: Some(checks_file.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    use rusty_unit_engine::Algorithm;
+    let checks = serde_json::json!({name: [
+        {"variant": "February", "argument": 2023, "expect": 28},
+        {"variant": "February", "argument": 2024, "expect": 29},
+        {"variant": "February", "argument": 2024, "expect": 29}
+    ]});
+    for (run_name, algorithm) in [
+        ("guided", Algorithm::DynaMosa),
+        ("structural", Algorithm::StructuralMutation),
+        ("crossover", Algorithm::Crossover),
+        ("scalar", Algorithm::ScalarMutation),
+    ] {
+        let summary = run(run_name, checks.clone(), 9, algorithm).unwrap();
+        assert_eq!(summary.schema_version, 12);
+        assert_eq!(summary.passed, 9);
+        assert!(summary.candidates.iter().all(|case| {
+            case.function == name
+                && case.parent_id.is_none_or(|parent| parent > 3)
+                && case.donor_id.is_none_or(|donor| donor > 3)
+        }));
+        let expected = summary
+            .archive
+            .iter()
+            .filter_map(|case| {
+                case.expected_u8
+                    .map(|value| (case.arguments.clone(), value))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expected,
+            [
+                (vec![0, 2023], 28),
+                (vec![0, 2024], 29),
+                (vec![0, 2024], 29)
+            ]
+        );
+        let output = fixture.0.join(run_name);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("archive-import.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest["modules"]["src/lib.rs"]["behavior_checks"],
+            serde_json::json!([1, 2, 3])
+        );
+        let rust = fs::read_to_string(output.join("generated-tests/src/lib.rs")).unwrap();
+        assert!(rust.contains("crate::calendar::Month::length"));
+        assert_eq!(rust.matches("unexpected u8 result").count(), 3);
+        let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+        for id in 1..=3 {
+            assert!(replay.contains(&format!("rusty_tests::case_{id} ... ok")));
+        }
+    }
+    assert!(
+        run("budget", checks, 2, Algorithm::RandomSearch)
+            .unwrap_err()
+            .contains("sample budget provides 2")
+    );
+    let unknown = serde_json::json!({name: [{"variant": "April", "argument": 2023, "expect": 30}]});
+    assert!(
+        run("unknown", unknown, 1, Algorithm::RandomSearch)
+            .unwrap_err()
+            .contains("unknown variant April")
+    );
+    let wrong =
+        serde_json::json!({name: [{"variant": "February", "argument": 2023, "expect": 29}]});
+    assert!(
+        run("wrong", wrong, 1, Algorithm::RandomSearch)
+            .unwrap_err()
+            .contains("expected 29_u8")
+    );
+    assert!(fixture.0.join("wrong/evaluations.json").exists());
+    assert!(!fixture.0.join("wrong/archive-import.json").exists());
+    assert!(!fixture.0.join("wrong/summary.json").exists());
+}
+
+#[test]
 fn registry_dependency_and_default_features_replay_with_the_same_lockfile() {
     let source = r#"
 #[cfg(not(feature = "enabled"))]

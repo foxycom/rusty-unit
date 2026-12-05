@@ -100,6 +100,8 @@ pub enum Output {
     ResultStatus,
     /// The compiler proved the success payload is the standard Duration.
     ResultDuration,
+    /// A compiler-verified u8 result that may be discarded or asserted, not bound.
+    CheckableU8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +154,11 @@ pub enum Statement {
         function: String,
         argument: ValueId,
         expected: ResultExpectation,
+    },
+    AssertU8 {
+        function: String,
+        arguments: Vec<ValueId>,
+        expected: u8,
     },
     AssociatedCall {
         function: String,
@@ -260,21 +267,58 @@ impl TestCase {
         signatures: &Signatures,
         structs: &Structs,
     ) -> Result<Self, String> {
+        Self::input_program(function, inputs, signatures, structs, None)
+    }
+
+    pub fn from_checked_enum_method(
+        function: &str,
+        inputs: &[i32],
+        expected: u8,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        Self::input_program(
+            function,
+            inputs,
+            signatures,
+            &Structs::new(),
+            Some(expected),
+        )
+    }
+
+    fn input_program(
+        function: &str,
+        inputs: &[i32],
+        signatures: &Signatures,
+        structs: &Structs,
+        expected: Option<u8>,
+    ) -> Result<Self, String> {
         let signature = signatures.get(function).ok_or("unknown function")?;
         let (mut statements, arguments) =
             Self::lower_inputs(&signature.parameters, inputs, structs, None)?;
-        statements.push(Statement::Call {
-            function: function.into(),
-            arguments,
-            result: None,
+        statements.push(match expected {
+            Some(expected) => Statement::AssertU8 {
+                function: function.into(),
+                arguments,
+                expected,
+            },
+            None => Statement::Call {
+                function: function.into(),
+                arguments,
+                result: None,
+            },
         });
-        let program = Self {
-            schema_version: signature
+        let schema_version = if signature.output == Output::CheckableU8 {
+            12
+        } else {
+            signature
                 .parameters
                 .iter()
                 .map(ValueType::construction_version)
                 .max()
-                .unwrap_or(1),
+                .unwrap_or(1)
+        };
+        let program = Self {
+            schema_version,
             statements,
         };
         program.validate_with_structs(signatures, structs)?;
@@ -494,7 +538,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=11) {
+        if !matches!(self.schema_version, 1..=12) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -603,6 +647,27 @@ impl TestCase {
                         }
                     }
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
+                }
+                Statement::AssertU8 {
+                    function,
+                    arguments,
+                    ..
+                } => {
+                    if self.schema_version < 12 || !valid_path(function) {
+                        return Err(format!(
+                            "statement {index}: u8 assertions require IR v12 and a valid callable path"
+                        ));
+                    }
+                    let signature = signatures
+                        .get(function)
+                        .filter(|signature| signature.output == Output::CheckableU8)
+                        .ok_or_else(|| {
+                            format!(
+                                "statement {index}: {function} must have a checked u8 result type"
+                            )
+                        })?;
+                    self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
                     None
                 }
                 Statement::GenericCall {
@@ -794,6 +859,11 @@ impl TestCase {
         structs: &Structs,
         index: usize,
     ) -> Result<Option<(ValueId, ValueType)>, String> {
+        if signature.output == Output::CheckableU8 && self.schema_version < 12 {
+            return Err(format!(
+                "statement {index}: a checkable u8 result requires IR v12"
+            ));
+        }
         if matches!(signature.output, Output::Value(ValueType::Reference { .. })) {
             return Err(format!(
                 "statement {index}: reference returns are not supported"
@@ -937,6 +1007,20 @@ impl TestCase {
                             ));
                         }
                     }
+                }
+                Statement::AssertU8 {
+                    function,
+                    arguments,
+                    expected,
+                } => {
+                    let arguments = arguments
+                        .iter()
+                        .map(|id| format!("value_{}", id.0))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    text.push_str(&format!(
+                        "assert_eq!(crate::{function}({arguments}), {expected}_u8, \"{function}: unexpected u8 result\");\n"
+                    ));
                 }
                 Statement::Call {
                     function,

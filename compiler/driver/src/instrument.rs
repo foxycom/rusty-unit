@@ -67,10 +67,14 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
             name
         }
         Node::ImplItem(item) => {
-            let Ok(method) = crate::associated::method(tcx, item, false) else {
-                return original;
-            };
-            method.path
+            if let Some((name, _, _)) = crate::hir::enum_method_target(tcx, item) {
+                name
+            } else {
+                let Ok(method) = crate::associated::method(tcx, item, false) else {
+                    return original;
+                };
+                method.path
+            }
         }
         _ => return original,
     };

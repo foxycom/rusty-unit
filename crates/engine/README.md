@@ -67,8 +67,10 @@ Free functions accessible from the crate root can also take one `i32` and
 one local, non-generic enum with 1–32 unit variants, in either order. The
 driver checks the definition paths and variant forms. The engine selects
 variant names by zero-based declaration index, not by discriminant, and
-discards the function's return value. Data-carrying enums, enum methods and
-cross-crate enums are not part of this slice.
+discards the function's return value. Public inherent methods on the same
+enums are supported only in the form `fn(self, i32) -> u8`. The receiver is
+passed by value; borrowed receivers, trait methods, data-carrying enums and
+cross-crate enums remain outside the slice.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
@@ -122,6 +124,29 @@ variant does not match, the run fails and retains diagnostics instead of
 publishing a successful archive. A checked-only list falls back to the
 built-in corpus after its required checks. Variant-only checks use IR v9;
 exact duration checks use IR v10.
+
+### Exact enum-method checks
+
+Pass `--enum-method-checks PATH` to pin named enum variants and integer
+arguments to explicit expected `u8` results. Keys are crate-relative method
+paths matched against the compiler's catalog, not arbitrary Rust expressions:
+
+```json
+{
+  "month::Month::length": [
+    { "variant": "February", "argument": 2023, "expect": 28 },
+    { "variant": "February", "argument": 2024, "expect": 29 }
+  ]
+}
+```
+
+Each check spends one visit to its target before that target's ordinary samples.
+Unknown targets or variants and budgets that cannot fit all checks are rejected
+before execution. Checked cases contribute coverage but are never used as
+mutation or crossover parents. Every passing check is archived, even if it
+adds no coverage. A mismatch fails the run and retains its evaluation logs.
+IR v12 records the verified result type and the exact assertion; this feature
+does not infer expectations or enable general numeric return-value chains.
 
 ### Constant seeding
 
@@ -250,6 +275,7 @@ graphs remain outside dynamic activation.
 - `generic.json`: separate versioned catalog of compiler-approved generic
   instantiations, concrete generic struct definitions and their consumers.
   Missing output from an older driver is treated as no generic targets.
+- `enum-method-checks.json`: exact user-supplied enum-method checks when opted in.
 - `skipped.json` (schema 1): sorted, deduplicated diagnostics from the driver
   and engine. Each item records a scope (`api`, `instantiation`, or
   `method_sequence`), stage, kind, path, and human-readable reason.
@@ -274,7 +300,7 @@ graphs remain outside dynamic activation.
   use IR v5 and the typed generic catalog; generic struct construction uses
   IR v6, associated calls on generic owners use IR v7, and string literals use
   IR v8. Explicit parser variant and duration checks use IR v9 and v10;
-  fieldless enum variants use IR v11.
+  fieldless enum variants use IR v11, and checkable enum methods use IR v12.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this

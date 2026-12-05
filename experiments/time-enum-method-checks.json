@@ -1,0 +1,6 @@
+{
+  "month::Month::length": [
+    { "variant": "February", "argument": 2023, "expect": 28 },
+    { "variant": "February", "argument": 2024, "expect": 29 }
+  ]
+}
