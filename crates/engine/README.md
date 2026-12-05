@@ -137,11 +137,12 @@ root `summary.json`, `test-cases.json`, and the aggregated `evaluations.json`.
 
 `--algorithm dynamosa` reuses the batched engine, constant seeds, scalar
 offspring and budgets from fixed-target selection. Initially only independent,
-reachable Boolean outcomes are active. An uncovered outcome is activated after
-the required outcome of its controlling branch is measured as covered. Chains
-with missing labels, multiple prerequisites, cycles, or unsupported controller
-types are excluded rather than guessed. When a passing test reaches an outcome
-before it was active, its measured coverage is still credited.
+reachable Boolean outcomes and supported explicit integer arms are active.
+An uncovered goal is activated after its prerequisite Boolean outcome or arm
+is measured as covered. A chain can mix both kinds of goal. Missing labels,
+multiple prerequisites, cycles, or unsupported controller edges (including
+default and shared switch targets) exclude the dependent chain. When a passing
+test reaches a goal before it was active, its measured coverage is still credited.
 
 Parent selection ranks only active goals using the preference and Pareto
 fronts. Within each front, subvector dominance ranks candidates by the largest
@@ -153,14 +154,18 @@ For each covered goal the archive retains the shortest passing test, breaking
 ties by earliest candidate ID. The exported suite includes the deduplicated
 representatives and, if needed, additional passing cases that preserve observed
 normal-flow block coverage. Like the other modes, the suite must pass replay
-without instrumentation. `branch-archive.json` schema 1 records each supported
-goal, its prerequisite and representative, plus remaining active/unsupported
-goals. Each generation's `selection.json` records active goals before and after
-evaluation. Use `make dynamosa-example` for the equal-budget comparison.
+without instrumentation. `branch-archive.json` records each supported goal,
+its prerequisite and representative, plus remaining active/unsupported goals.
+Each generation's `selection.json` records active goals before and after
+evaluation. DynaMOSA uses schema 2 for both files when analyzed arm goals are
+present: a Boolean goal carries `outcome`, and an arm goal carries `target_block`.
+Boolean-only runs retain schema 1. Use `make dynamosa-example` for the
+equal-budget comparison.
 
 This is a bounded native mode, not full Java parity: it uses the existing
-per-callable scalar offspring policy and does not activate integer `match`
-arms or optimize unsupported control-dependence graphs.
+per-callable scalar offspring policy and does not extrapolate fitness through
+integer prerequisites. Arm fitness remains direct; unsupported control-dependence
+graphs remain outside dynamic activation.
 
 ## Run directory
 
@@ -209,8 +214,8 @@ goals by `function_id`, `source_block`, and `target_block`. Each candidate's
 fields as Boolean branches: approach level zero, the minimum measured distance
 across switch executions, precise feedback, and normalized score. Zero distance
 means the arm was taken; a missing entry means its distance is unknown. These
-fields guide fixed-target parent selection only; they do not directly affect the
-archive or DynaMOSA activation.
+fields guide fixed-target parent selection and DynaMOSA ranking, activation and
+branch representatives.
 
 The report also records instrumented-batch failures: compilation failure,
 timeout, execution error, or incomplete feedback. A case known to have started
@@ -220,9 +225,8 @@ An unsuccessful batch publishes no coverage or fitness and is not archived.
 Compiler diagnostic records appear in `execution.stdout`; see
 `execution.stderr` for Cargo and monitor messages. The report's `complete`
 status describes the instrumented batch, not the later archive replay.
-Fixed-target selection uses both kinds of feedback, whereas DynaMOSA currently
-uses only Boolean feedback. The other modes retain their original single-batch
-policies.
+Fixed-target selection and DynaMOSA use both kinds of feedback. The other modes
+retain their original single-batch policies.
 
 Except for DynaMOSA's per-goal representatives, the archive retains a passing
 test only if it adds a normal-flow block objective.

@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::ExitStatus;
 
 use rusty_unit_core::feedback::{
-    BranchGoal, BranchGoalId, Fitness, TestFeedback, branch_fitness, parse_trace,
+    BranchGoal, BranchGoalId, Fitness, GoalId, MatchArmGoalId, TestFeedback, branch_fitness,
+    parse_trace,
 };
 use rusty_unit_core::mir_model::{Analysis, Function};
 use serde::Serialize;
@@ -41,13 +42,6 @@ struct BranchEvaluation {
     fitness: Fitness,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(super) struct MatchArmGoalId {
-    pub(super) function_id: u64,
-    source_block: usize,
-    target_block: usize,
-}
-
 #[derive(Serialize)]
 struct MatchArmEvaluation {
     #[serde(flatten)]
@@ -66,26 +60,21 @@ pub(super) struct CaseEvaluation {
 }
 
 impl CaseEvaluation {
-    pub(super) fn covered_goals(&self) -> impl Iterator<Item = BranchGoalId> + '_ {
-        self.branch_fitness.iter().filter_map(|entry| {
-            (entry.fitness.approach_level == 0 && entry.fitness.branch_distance == 0)
-                .then_some(entry.goal)
-        })
+    pub(super) fn covered_goals(&self) -> impl Iterator<Item = GoalId> + '_ {
+        self.scores()
+            .filter_map(|(goal, score)| (score == (0, 0)).then_some(goal))
     }
 
-    pub(super) fn branch_scores(&self) -> impl Iterator<Item = (BranchGoalId, (usize, u64))> + '_ {
-        self.branch_fitness.iter().map(|entry| {
-            (
-                entry.goal,
-                (entry.fitness.approach_level, entry.fitness.branch_distance),
-            )
-        })
-    }
-
-    pub(super) fn match_arm_distances(&self) -> impl Iterator<Item = (MatchArmGoalId, u64)> + '_ {
-        self.match_arm_fitness
+    pub(super) fn scores(&self) -> impl Iterator<Item = (GoalId, (usize, u64))> + '_ {
+        self.branch_fitness
             .iter()
-            .map(|entry| (entry.goal, entry.fitness.branch_distance))
+            .map(|entry| (GoalId::Branch(entry.goal), &entry.fitness))
+            .chain(
+                self.match_arm_fitness
+                    .iter()
+                    .map(|entry| (GoalId::MatchArm(entry.goal), &entry.fitness)),
+            )
+            .map(|(goal, fitness)| (goal, (fitness.approach_level, fitness.branch_distance)))
     }
 }
 
@@ -101,6 +90,14 @@ pub(super) struct BatchEvaluation {
 }
 
 impl BatchEvaluation {
+    pub(super) fn goals(&self) -> impl Iterator<Item = GoalId> + '_ {
+        self.branch_goals
+            .iter()
+            .copied()
+            .map(GoalId::Branch)
+            .chain(self.match_arm_goals.iter().copied().map(GoalId::MatchArm))
+    }
+
     pub(super) fn write(&self, output: &Path) -> Result<()> {
         let file = File::create(output.join("evaluations.json")).map_err(|e| e.to_string())?;
         let mut writer = BufWriter::new(file);

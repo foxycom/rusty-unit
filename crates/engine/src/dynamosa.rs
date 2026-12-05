@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_unit_core::feedback::{BranchGoalId, branch_goal_dependencies};
+use rusty_unit_core::feedback::{GoalId, coverage_goal_dependencies};
 use rusty_unit_core::mir_model::Analysis;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,10 +15,10 @@ struct Representative {
 }
 
 pub(super) struct DynamicSearch {
-    prerequisites: BTreeMap<BranchGoalId, Option<BranchGoalId>>,
-    dependents: BTreeMap<BranchGoalId, Vec<BranchGoalId>>,
-    active: BTreeSet<BranchGoalId>,
-    archive: BTreeMap<BranchGoalId, Representative>,
+    prerequisites: BTreeMap<GoalId, Option<GoalId>>,
+    dependents: BTreeMap<GoalId, Vec<GoalId>>,
+    active: BTreeSet<GoalId>,
+    archive: BTreeMap<GoalId, Representative>,
 }
 
 impl DynamicSearch {
@@ -27,7 +27,7 @@ impl DynamicSearch {
             .functions
             .iter()
             .filter(|body| selected.contains(body.name.as_str()))
-            .flat_map(branch_goal_dependencies)
+            .flat_map(coverage_goal_dependencies)
             .collect::<BTreeMap<_, _>>();
         let mut active = BTreeSet::new();
         let mut dependents: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -46,7 +46,7 @@ impl DynamicSearch {
         }
     }
 
-    pub(super) fn active(&self) -> &BTreeSet<BranchGoalId> {
+    pub(super) fn active(&self) -> &BTreeSet<GoalId> {
         &self.active
     }
 
@@ -100,15 +100,22 @@ impl DynamicSearch {
             json!({"goal": goal, "prerequisite": prerequisite, "representative": self.archive.get(goal)})
         }).collect();
         let unsupported: Vec<_> = evaluation
-            .branch_goals
-            .iter()
+            .goals()
             .filter(|goal| !self.prerequisites.contains_key(goal))
             .collect();
         json!({
-            "schema_version": 1,
+            "schema_version": goal_schema_version(evaluation),
             "goals": goals,
             "active": self.active,
             "unsupported_goals": unsupported,
         })
+    }
+}
+
+pub(super) fn goal_schema_version(evaluation: &BatchEvaluation) -> u32 {
+    if evaluation.match_arm_goals.is_empty() {
+        1
+    } else {
+        2
     }
 }

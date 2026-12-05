@@ -110,57 +110,130 @@ pub struct BranchGoalId {
     pub outcome: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct MatchArmGoalId {
+    pub function_id: u64,
+    pub source_block: usize,
+    pub target_block: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(untagged)]
+pub enum GoalId {
+    Branch(BranchGoalId),
+    MatchArm(MatchArmGoalId),
+}
+
+impl GoalId {
+    pub fn function_id(self) -> u64 {
+        match self {
+            Self::Branch(goal) => goal.function_id,
+            Self::MatchArm(goal) => goal.function_id,
+        }
+    }
+
+    fn branch(self) -> Option<BranchGoalId> {
+        match self {
+            Self::Branch(goal) => Some(goal),
+            Self::MatchArm(_) => None,
+        }
+    }
+}
+
 /// Return the reachable Boolean goals with an unambiguous acyclic prerequisite
 /// chain. A root has no prerequisite; both outcomes of a controlled branch share
 /// the same prerequisite outcome.
 pub fn branch_goal_dependencies(
     function: &Function,
 ) -> BTreeMap<BranchGoalId, Option<BranchGoalId>> {
+    goal_dependencies(function, false)
+        .into_iter()
+        .filter_map(|(goal, parent)| Some((goal.branch()?, parent.and_then(GoalId::branch))))
+        .collect()
+}
+
+/// Return reachable Boolean and explicit integer-arm goals whose prerequisites
+/// form unambiguous acyclic chains of measured outcomes.
+pub fn coverage_goal_dependencies(function: &Function) -> BTreeMap<GoalId, Option<GoalId>> {
+    goal_dependencies(function, true)
+}
+
+fn goal_dependencies(function: &Function, include_match: bool) -> BTreeMap<GoalId, Option<GoalId>> {
     let reachable: BTreeSet<_> = function
         .control_dependence
         .reachable_blocks
         .iter()
         .copied()
         .collect();
-    let mut pending = Vec::new();
-    let mut children: BTreeMap<usize, Vec<(usize, BranchGoal)>> = BTreeMap::new();
+    let mut exits: BTreeMap<usize, Vec<(usize, GoalId)>> = BTreeMap::new();
     for branch in function
         .branches
         .iter()
         .filter(|branch| reachable.contains(&branch.block))
     {
-        match control_prerequisite(function, branch.block) {
-            Some(None) => pending.push((branch.block, None)),
-            Some(Some(parent)) => children
-                .entry(parent.source)
-                .or_default()
-                .push((branch.block, parent)),
+        exits.entry(branch.block).or_default().extend(
+            [(false, branch.false_target), (true, branch.true_target)].map(|(outcome, target)| {
+                (
+                    target,
+                    GoalId::Branch(BranchGoalId {
+                        function_id: function.trace_id,
+                        source_block: branch.block,
+                        outcome,
+                    }),
+                )
+            }),
+        );
+    }
+    if include_match {
+        for arm in function
+            .match_arms
+            .iter()
+            .filter(|arm| reachable.contains(&arm.block))
+        {
+            exits.entry(arm.block).or_default().push((
+                arm.target,
+                GoalId::MatchArm(MatchArmGoalId {
+                    function_id: function.trace_id,
+                    source_block: arm.block,
+                    target_block: arm.target,
+                }),
+            ));
+        }
+    }
+    let mut pending = Vec::new();
+    let mut children: BTreeMap<GoalId, Vec<GoalId>> = BTreeMap::new();
+    for (&source, outcomes) in &exits {
+        match control_edge(function, source) {
+            Some(None) => pending.extend(outcomes.iter().map(|&(_, goal)| (goal, None))),
+            Some(Some((controller, successor))) => {
+                let Some(controller_exits) = exits.get(&controller) else {
+                    continue;
+                };
+                let mut parents = controller_exits
+                    .iter()
+                    .filter(|&&(target, _)| target == successor);
+                if let (Some(&(_, parent)), None) = (parents.next(), parents.next()) {
+                    children
+                        .entry(parent)
+                        .or_default()
+                        .extend(outcomes.iter().map(|&(_, goal)| goal));
+                }
+            }
             None => {}
         }
     }
     let mut goals = BTreeMap::new();
-    while let Some((source, prerequisite)) = pending.pop() {
-        let id = |source_block, outcome| BranchGoalId {
-            function_id: function.trace_id,
-            source_block,
-            outcome,
-        };
-        for outcome in [false, true] {
-            goals.insert(id(source, outcome), prerequisite);
-        }
+    while let Some((goal, prerequisite)) = pending.pop() {
+        goals.insert(goal, prerequisite);
         // A chain with a cycle or unsupported ancestor cannot be reached from a root.
-        if let Some(children) = children.remove(&source) {
-            pending.extend(
-                children
-                    .into_iter()
-                    .map(|(child, parent)| (child, Some(id(parent.source, parent.outcome)))),
-            );
+        if let Some(children) = children.remove(&goal) {
+            pending.extend(children.into_iter().map(|child| (child, Some(goal))));
         }
     }
     goals
 }
 
-fn control_prerequisite(function: &Function, source: usize) -> Option<Option<BranchGoal>> {
+fn control_edge(function: &Function, source: usize) -> Option<Option<(usize, usize)>> {
     if function.control_dependence.status != "complete" {
         return None;
     }
@@ -184,6 +257,13 @@ fn control_prerequisite(function: &Function, source: usize) -> Option<Option<Bra
     if controller == source || requirements.next().is_some() {
         return None;
     }
+    Some(Some((controller, successor)))
+}
+
+fn control_prerequisite(function: &Function, source: usize) -> Option<Option<BranchGoal>> {
+    let Some((controller, successor)) = control_edge(function, source)? else {
+        return Some(None);
+    };
     let branch = function
         .branches
         .iter()

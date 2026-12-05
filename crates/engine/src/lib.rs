@@ -875,6 +875,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             );
             let mut ranking = json!({"schema_version": 1, "targets": ranking});
             if let Some(activation) = activation {
+                ranking["schema_version"] = json!(dynamosa::goal_schema_version(&report));
                 ranking["activation"] = activation;
             }
             write_json(&dir.join("selection.json"), &ranking)?;

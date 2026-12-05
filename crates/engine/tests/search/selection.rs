@@ -59,7 +59,7 @@ fn fixed_targets_select_measured_parents_and_improve_the_nested_branch() {
 }
 
 #[test]
-fn fixed_targets_select_match_arm_parents_without_changing_dynamosa() {
+fn fixed_targets_select_match_arm_parents() {
     let source = r#"
 pub fn classify(x: i32) -> i32 {
     match x {
@@ -78,8 +78,7 @@ pub fn classify(x: i32) -> i32 {
     let baseline = run("baseline", Algorithm::ConstantSeeding);
     let guided = run("selected", Algorithm::FixedTargetSelection);
     let repeat = run("repeat", Algorithm::FixedTargetSelection);
-    let dynamic = run("dynamic", Algorithm::DynaMosa);
-    for summary in [&baseline, &guided, &repeat, &dynamic] {
+    for summary in [&baseline, &guided, &repeat] {
         assert_eq!((summary.passed, summary.failed), (9, 0));
         assert_eq!(summary.total_blocks, baseline.total_blocks);
         assert_eq!(summary.candidates[..8], baseline.candidates[..8]);
@@ -132,7 +131,6 @@ pub fn classify(x: i32) -> i32 {
     let aggregated = super::evaluation::read_report(&root);
     assert_eq!(case_distance(&aggregated["cases"][8]), 0);
     assert!(guided.archive.iter().any(|case| case.id == child.id));
-    assert_eq!(dynamic.candidates[8].parent_id, Some(1));
     let verification = fs::read_to_string(root.join("verification.stdout")).unwrap();
     assert!(verification.contains("test result: ok."));
     assert!(!root.join("crate/src/rusty_monitor.rs").exists());

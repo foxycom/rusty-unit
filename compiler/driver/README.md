@@ -291,9 +291,9 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Extend the supported type/ownership model and extend dynamic activation beyond
-Boolean branch feedback. Fixed-target selection already uses measured integer
-arm fitness. The Java implementation remains a source reference
+Extend the supported type/ownership model and support more library targets.
+Fixed-target selection and bounded DynaMOSA use measured integer arm fitness.
+The Java implementation remains a source reference
 only; see the [roadmap](../../ROADMAP.md).
 
 ## First branch-distance and fitness milestone
@@ -365,5 +365,5 @@ match test_id function_id source_block target_block distance
 ```
 
 The engine reports directly observed arm fitness and uses it for fixed-target
-selection, but not for seeding or DynaMOSA. This measures MIR edges, not
-arbitrary source-level pattern syntax.
+selection and bounded DynaMOSA, but not for seeding. This measures MIR edges,
+not arbitrary source-level pattern syntax.

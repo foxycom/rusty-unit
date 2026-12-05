@@ -30,6 +30,8 @@ fn dynamosa_unlocks_nested_goals_and_replays_their_archive_representative() {
     let output = fixture.0.join("dynamic");
     let selection = json_file(&output.join("generations/1/selection.json"));
     let archive = json_file(&output.join("branch-archive.json"));
+    assert_eq!(archive["schema_version"], 1);
+    assert_eq!(selection["schema_version"], 1);
     assert_eq!(
         archive,
         json_file(&fixture.0.join("repeat/branch-archive.json"))
@@ -60,6 +62,107 @@ fn dynamosa_unlocks_nested_goals_and_replays_their_archive_representative() {
     assert!(candidate.parent_id.is_some());
     let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
     assert!(replay.contains(&format!("rusty_tests::case_{id} ... ok")));
+    assert!(!output.join("crate/src/rusty_monitor.rs").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("input/src/lib.rs")).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn dynamosa_activates_mixed_goals_only_through_observed_outcomes() {
+    let source = r#"
+pub fn classify(x: i32) -> i32 {
+    if x < 10 {
+        match x {
+            -1 => std::hint::black_box(1),
+            1 => {
+                if std::hint::black_box(x) > -42 {
+                    std::hint::black_box(2)
+                } else {
+                    std::hint::black_box(3)
+                }
+            }
+            _ => {
+                if std::hint::black_box(x) == 40 {
+                    std::hint::black_box(4)
+                } else {
+                    std::hint::black_box(5)
+                }
+            }
+        }
+    } else {
+        std::hint::black_box(6)
+    }
+}
+"#;
+    let fixture = Fixture::new(source);
+    let run = |name, algorithm| {
+        let mut config = fixture.config(name);
+        config.samples = 9;
+        search_with_algorithm(config, algorithm).unwrap()
+    };
+    let baseline = run("seeded", Algorithm::ConstantSeeding);
+    let guided = run("dynamic", Algorithm::DynaMosa);
+    assert_eq!((guided.passed, guided.failed), (9, 0));
+    assert_eq!(guided.candidates[..8], baseline.candidates[..8]);
+    assert!(guided.covered_blocks > baseline.covered_blocks);
+
+    let output = fixture.0.join("dynamic");
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(output.join("mir.json")).unwrap()).unwrap();
+    let classify = analysis
+        .functions
+        .iter()
+        .find(|f| f.name == "classify")
+        .unwrap();
+    let arm = classify
+        .match_arms
+        .iter()
+        .find(|arm| arm.value == 1)
+        .unwrap();
+    let arm_goal = json!({
+        "function_id": classify.trace_id, "source_block": arm.block, "target_block": arm.target,
+    });
+    let first = json_file(&output.join("generations/1/selection.json"));
+    let second = json_file(&output.join("generations/2/selection.json"));
+    let archive = json_file(&output.join("branch-archive.json"));
+    assert_eq!(first["schema_version"], 2);
+    assert_eq!(archive["schema_version"], 2);
+    let goals = archive["goals"].as_array().unwrap();
+    let arm_entry = goals
+        .iter()
+        .find(|entry| entry["goal"] == arm_goal)
+        .unwrap();
+    let arm_branch = goals
+        .iter()
+        .find(|entry| entry["prerequisite"] == arm_goal && entry["goal"]["outcome"] == true)
+        .unwrap();
+    let arm_branch_false = goals
+        .iter()
+        .find(|entry| entry["prerequisite"] == arm_goal && entry["goal"]["outcome"] == false)
+        .unwrap();
+    let before = first["activation"]["before"].as_array().unwrap();
+    assert!(before.contains(&arm_entry["prerequisite"]));
+    assert!(!before.contains(&arm_goal));
+    assert_eq!(first["activation"]["after"], json!([arm_goal]));
+    assert_eq!(
+        second["activation"]["after"],
+        json!([arm_branch_false["goal"]])
+    );
+    // Neither outcome of the Boolean branch in the default arm is eligible.
+    let unsupported = archive["unsupported_goals"].as_array().unwrap();
+    assert_eq!(unsupported.len(), 2);
+    assert!(unsupported.iter().all(|goal| goal.get("outcome").is_some()));
+
+    let child = &guided.candidates[8];
+    assert_eq!(child.parent_id, Some(4));
+    assert_eq!(child.arguments, [1]);
+    assert_eq!(arm_entry["representative"]["candidate_id"], child.id);
+    assert_eq!(arm_branch["representative"]["candidate_id"], child.id);
+    assert!(guided.archive.iter().any(|case| case.id == child.id));
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains(&format!("rusty_tests::case_{} ... ok", child.id)));
     assert!(!output.join("crate/src/rusty_monitor.rs").exists());
     assert_eq!(
         fs::read_to_string(fixture.0.join("input/src/lib.rs")).unwrap(),

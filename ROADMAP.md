@@ -55,7 +55,7 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Implement bounded mutation, crossover, seeding and DynaMOSA with native fixtures.
 - [x] Report directly observed integer arm fitness.
 - [x] Use integer arm fitness for fixed-target selection.
-- [ ] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
+- [x] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
 - [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
@@ -68,7 +68,10 @@ signed and extreme values, non-taken arms, and unchanged results with and
 without instrumentation. Candidate reports and fixed-target selection now use
 directly observed arm fitness. A nine-candidate, equal-seed fixture verifies that
 the measured distance selects the parent of an archived arm-covering offspring.
-Resume with unambiguous mixed Boolean/arm prerequisites for DynaMOSA.
+DynaMOSA also activates goals through unambiguous mixed Boolean/arm chains;
+the engine fixture verifies that an observed arm unlocks its nested Boolean
+goals, while the default edge does not. Resume with generated-test formatting
+and broaden supported crate inputs as described below.
 The obsolete metrics tools have been retired. Track remaining legacy parity
 before retiring the reference code.
 The primitive demo still
@@ -262,6 +265,9 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   normal-flow blocks and all four supported outcomes, versus 6/7 blocks with
   constant seeding. The fixed-target comparison also covers 7/7 blocks.
 
+The bounded mode also supports directly measured integer arms and unambiguous
+mixed prerequisite chains. The nine-candidate mixed fixture verifies gated
+activation, fitness-based parent selection and uninstrumented archive replay.
 The bounded mode does not imply full Java parity: scalar offspring stay within
 the existing per-callable policy and unsupported CFGs remain outside dynamic
 activation. Keep comparisons against seeded random search under identical
@@ -360,6 +366,22 @@ Java and old compiler references are isolated under `legacy/`, never loaded by
 the active workspace. Root make targets build Rust only; the obsolete upstream
 compiler submodule and abandoned writer have been removed. Retire remaining
 reference components as their rules are captured by modern tests; see `legacy/README.md`.
+
+## Using RustyUnit on other crates
+
+The CLI can already analyze, generate and replay tests for a local standalone
+library with supported signatures, no dependencies, no Cargo features, and no
+build script. Driver-only HIR/MIR export can be used separately from generation.
+For broader use, prioritize:
+
+1. Select the Cargo package/library and feature set explicitly. Start with one
+   standalone dependency-bearing library; preserve its lockfile and directory
+   layout, then cover workspace members and local path dependencies.
+2. Expand callable discovery and typed inputs against a real target crate.
+   Report which APIs were skipped and why before expanding generation policy.
+3. Make verified test modules easy to import into the original crate. Keep
+   coverage/smoke tests distinct from checks with explicit expected behavior;
+   current generated tests do not infer assertions.
 
 ## Deferred decision: serverless experiment storage
 

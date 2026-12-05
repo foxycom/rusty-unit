@@ -1,26 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_unit_core::feedback::BranchGoalId;
+use rusty_unit_core::feedback::GoalId;
 use rusty_unit_core::selection::{
     FitnessVector, Individual, preference_fronts, sort_by_subvector_dominance,
 };
 use serde::Serialize;
 
-use crate::evaluation::{BatchEvaluation, CaseOutcome, MatchArmGoalId};
+use crate::evaluation::{BatchEvaluation, CaseOutcome};
 use crate::{Callable, Candidate, SavedProgram};
 
 const PARENT_LIMIT: usize = 4;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Goal {
-    Branch(BranchGoalId),
-    MatchArm(MatchArmGoalId),
-}
-
 struct Member {
     id: u64,
     statements: usize,
-    fitness: FitnessVector<Goal>,
+    fitness: FitnessVector<GoalId>,
 }
 
 #[derive(Serialize)]
@@ -33,7 +27,7 @@ pub(super) struct TargetSelection<'a> {
 #[derive(Default)]
 pub(super) struct Selection {
     members: BTreeMap<String, Vec<Member>>,
-    covered: BTreeSet<Goal>,
+    covered: BTreeSet<GoalId>,
 }
 
 impl Selection {
@@ -49,61 +43,35 @@ impl Selection {
         candidates: &[Candidate],
         programs: &[SavedProgram],
         evaluation: &BatchEvaluation,
-        active: Option<&BTreeSet<BranchGoalId>>,
+        active: Option<&BTreeSet<GoalId>>,
     ) -> Vec<TargetSelection<'a>> {
         for ((candidate, program), result) in candidates.iter().zip(programs).zip(&evaluation.cases)
         {
             if result.outcome != CaseOutcome::Passed {
                 continue;
             }
-            let mut fitness: FitnessVector<Goal> = result
-                .branch_scores()
-                .map(|(goal, score)| (Goal::Branch(goal), score))
-                .collect();
-            if active.is_none() {
-                fitness.extend(
-                    result
-                        .match_arm_distances()
-                        .map(|(goal, distance)| (Goal::MatchArm(goal), (0, distance))),
-                );
-            }
-            self.covered.extend(
-                fitness
-                    .iter()
-                    .filter_map(|(&goal, &score)| (score == (0, 0)).then_some(goal)),
-            );
+            self.covered.extend(result.covered_goals());
             self.members
                 .entry(candidate.function.clone())
                 .or_default()
                 .push(Member {
                     id: result.id,
                     statements: program.program.statements.len(),
-                    fitness,
+                    fitness: result.scores().collect(),
                 });
         }
-        let mut goals_by_id: BTreeMap<u64, Vec<Goal>> = BTreeMap::new();
-        for &goal in &evaluation.branch_goals {
-            let objective = Goal::Branch(goal);
-            if active.map_or_else(
-                || !self.covered.contains(&objective),
-                |active| active.contains(&goal),
-            ) {
-                goals_by_id
-                    .entry(goal.function_id)
-                    .or_default()
-                    .push(objective);
-            }
-        }
-        if active.is_none() {
-            for &goal in &evaluation.match_arm_goals {
-                let objective = Goal::MatchArm(goal);
-                if !self.covered.contains(&objective) {
-                    goals_by_id
-                        .entry(goal.function_id)
-                        .or_default()
-                        .push(objective);
-                }
-            }
+        let goals = evaluation.goals().filter(|goal| {
+            active.map_or_else(
+                || !self.covered.contains(goal),
+                |active| active.contains(goal),
+            )
+        });
+        let mut goals_by_id: BTreeMap<u64, Vec<GoalId>> = BTreeMap::new();
+        for goal in goals {
+            goals_by_id
+                .entry(goal.function_id())
+                .or_default()
+                .push(goal);
         }
         targets
             .iter()
