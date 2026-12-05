@@ -1,4 +1,4 @@
-//! Opt-in block coverage and conservative i32/boolean branch instrumentation.
+//! Opt-in block coverage and conservative branch and integer switch instrumentation.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -239,6 +239,58 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
                     fn_span: span,
                 },
             };
+        } else if let TerminatorKind::SwitchInt { discr, .. } = &data.terminator.kind {
+            let arms = crate::mir::match_arms(tcx, original, block);
+            if !arms.is_empty() {
+                let actual = discr.to_copy();
+                let arm_helper = helper(
+                    tcx,
+                    "trace_match_arm",
+                    &[
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.u64,
+                        tcx.types.i32,
+                        tcx.types.i32,
+                    ],
+                );
+                // Observe every eligible arm before executing the original switch.
+                // Build the call chain backwards, preserving the original arm order.
+                for arm in arms.iter().rev() {
+                    let target = body
+                        .basic_blocks_mut()
+                        .push(BasicBlockData::new(data.terminator, false));
+                    data.terminator = Terminator {
+                        source_info,
+                        kind: TerminatorKind::Call {
+                            func: Operand::function_handle(tcx, arm_helper, &[], span),
+                            args: [
+                                unsigned(tcx, function_id, span),
+                                unsigned(tcx, arm.block as u64, span),
+                                unsigned(tcx, arm.target as u64, span),
+                                actual.clone(),
+                                Operand::Constant(Box::new(ConstOperand {
+                                    span,
+                                    user_ty: None,
+                                    const_: mir::Const::from_bits(
+                                        tcx,
+                                        u128::from(arm.value as u32),
+                                        ty::TypingEnv::fully_monomorphized(),
+                                        tcx.types.i32,
+                                    ),
+                                })),
+                            ]
+                            .map(|node| Spanned { node, span })
+                            .into(),
+                            destination: Place::from(destination),
+                            target: Some(target),
+                            unwind: UnwindAction::Continue,
+                            call_source: CallSource::Normal,
+                            fn_span: span,
+                        },
+                    };
+                }
+            }
         }
         let target = body.basic_blocks_mut().push(data);
         let argument = |value: u64| Spanned {

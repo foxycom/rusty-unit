@@ -99,18 +99,18 @@ pub fn int_distances(
         Operator::Eq => (difference, u128::from(left == right)),
         Operator::Ne => (u128::from(left == right), difference),
         Operator::Lt if left < right => (0, difference),
-        Operator::Lt => (difference + 1, 0),
-        Operator::Le if left <= right => (0, difference + 1),
+        Operator::Lt => (difference.saturating_add(1), 0),
+        Operator::Le if left <= right => (0, difference.saturating_add(1)),
         Operator::Le => (difference, 0),
         Operator::Gt if left > right => (0, difference),
-        Operator::Gt => (difference + 1, 0),
-        Operator::Ge if left >= right => (0, difference + 1),
+        Operator::Gt => (difference.saturating_add(1), 0),
+        Operator::Ge if left >= right => (0, difference.saturating_add(1)),
         Operator::Ge => (difference, 0),
     };
     if negated {
         std::mem::swap(&mut when_true, &mut when_false);
     }
-    let clamp = |value: u128| u64::try_from(value).unwrap_or(MAX_DISTANCE);
+    let clamp = |value: u128| value.min(u128::from(MAX_DISTANCE)) as u64;
     Distances {
         when_true: clamp(when_true),
         when_false: clamp(when_false),

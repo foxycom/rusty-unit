@@ -37,7 +37,7 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] First i32 comparison distances and fitness for unambiguous acyclic CDG prerequisite chains.
 - [x] Extend branch-distance provenance across MIR blocks.
 - [x] Support additional integer operand types for branch distances.
-- [ ] Instrument integer `match` switches with per-arm distances.
+- [x] Instrument explicit `i32` match arms with unambiguous successor blocks.
 
 ## Native engine migration
 
@@ -53,15 +53,20 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Bounded generic named structs with compiler-resolved fields and by-value consumers.
 - [x] Bounded generic inherent impls and concrete associated type projections.
 - [x] Implement bounded mutation, crossover, seeding and DynaMOSA with native fixtures.
+- [ ] Report directly observed integer arm fitness before using it for selection.
 - [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: bounded dynamic target activation and DynaMOSA (5f).
-The obsolete metrics tools have been retired. Resume with integer `match` arm
-distances and track remaining legacy parity before retiring the reference code.
+The bounded DynaMOSA milestone (5f) is complete. The driver now exports and
+instruments explicit `i32` arms with unique successors; the smoke test verifies
+signed and extreme values, non-taken arms, and unchanged results with and
+without instrumentation. Resume with reporting directly observed arm fitness,
+then use it for fixed-target selection before extending dynamic activation.
+The obsolete metrics tools have been retired. Track remaining legacy parity
+before retiring the reference code.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
@@ -338,8 +343,9 @@ references, not an alternate supported application.
 
 ### Parallel work / limits
 
-Integer match-arm distances and richer CFG fitness remain independent compiler
-tasks. Automatic assertion/oracle inference is not part of the current milestones.
+Other integer switch types, shared/default targets and richer CFG fitness
+remain outside the initial match-arm scope. Automatic assertion/oracle inference
+is not part of the current milestones.
 The engine constructs supported structs for single SUT calls and can generate a
 bounded inherent method sequence with scoped borrows. It does not synthesize
 arbitrary method/borrow chains. IR support for scalar

@@ -54,3 +54,21 @@ pub fn nested(x: i32, y: i32) -> i32 {
         std::hint::black_box(3)
     }
 }
+
+pub fn integer_match(x: i32) -> i32 {
+    match x {
+        i32::MIN => std::hint::black_box(1),
+        -10 => std::hint::black_box(2),
+        5 => std::hint::black_box(3),
+        20 | 21 => std::hint::black_box(4),
+        _ => std::hint::black_box(5),
+    }
+}
+
+pub fn unsigned_match(x: u32) -> i32 {
+    match x {
+        1 => std::hint::black_box(1),
+        5 => std::hint::black_box(2),
+        _ => std::hint::black_box(3),
+    }
+}

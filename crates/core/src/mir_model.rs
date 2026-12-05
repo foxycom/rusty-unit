@@ -28,6 +28,16 @@ pub struct Function {
     pub control_dependence: ControlDependence,
     #[serde(default)]
     pub branches: Vec<Branch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_arms: Vec<MatchArm>,
+}
+
+/// One explicit integer switch value with an unambiguous successor.
+#[derive(Deserialize, Serialize)]
+pub struct MatchArm {
+    pub block: usize,
+    pub target: usize,
+    pub value: i32,
 }
 
 #[derive(Deserialize, Serialize)]

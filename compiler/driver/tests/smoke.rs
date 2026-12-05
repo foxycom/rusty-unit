@@ -550,6 +550,105 @@ fn instrumentation_rejects_missing_runtime_and_mixed_analysis() {
 }
 
 #[test]
+fn integer_match_arm_distances_follow_actual_instrumented_execution() {
+    use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
+
+    let scratch = ScratchCrate::fixture("distance", &["Cargo.toml", "src/lib.rs"]);
+    let mir_path = scratch.0.join("mir.json");
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("RU_CRATE_NAME", "distance_fixture")
+            .env("RU_MIR_OUTPUT", &mir_path)
+            .args(["check", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let analysis: Analysis = serde_json::from_slice(&fs::read(mir_path).unwrap()).unwrap();
+    let function = |name| analysis.functions.iter().find(|f| f.name == name).unwrap();
+    let signed = function("integer_match");
+    let unsigned = function("unsigned_match");
+    let arm_values: BTreeSet<_> = signed.match_arms.iter().map(|arm| arm.value).collect();
+    assert_eq!(arm_values, BTreeSet::from([i32::MIN, -10, 5]));
+    let source_block = signed.match_arms[0].block;
+    assert_eq!(signed.blocks[source_block].terminator_kind, "SwitchInt");
+    assert!(
+        unsigned
+            .blocks
+            .iter()
+            .any(|b| b.terminator_kind == "SwitchInt")
+    );
+    assert!(unsigned.match_arms.is_empty());
+
+    let cases = [(i32::MIN, 1), (-10, 2), (5, 3), (20, 4), (i32::MAX, 5)];
+    let source_path = scratch.0.join("src/lib.rs");
+    let mut source = fs::read_to_string(&source_path).unwrap();
+    source.push_str(
+        "\npub mod rusty_monitor;\n#[cfg(test)] mod rusty_tests { #[test] fn generated() {\n",
+    );
+    for (index, (input, expected)) in cases.iter().enumerate() {
+        let id = index + 1;
+        source.push_str(&format!(
+            "super::rusty_monitor::set_test_id({id}); assert_eq!(super::integer_match({input}), {expected}); assert_eq!(super::unsigned_match(5), 2);\n"
+        ));
+    }
+    source.push_str("} }\n");
+    fs::write(source_path, source).unwrap();
+    for (from, to) in [
+        ("runtime/monitor.rs", "rusty_monitor.rs"),
+        ("../../crates/core/src/distance.rs", "branch_distance.rs"),
+    ] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(from),
+            scratch.0.join("src").join(to),
+        )
+        .unwrap();
+    }
+    successful(
+        scratch
+            .cargo()
+            .args(["test", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let trace_path = scratch.0.join("trace.txt");
+    successful(
+        scratch
+            .cargo()
+            .env("RUSTC_WRAPPER", DRIVER)
+            .env("CARGO_TARGET_DIR", scratch.0.join("instrumented"))
+            .env("RU_CRATE_NAME", "distance_fixture")
+            .env("RU_INSTRUMENT", "1")
+            .env("RU_TRACE_FILE", &trace_path)
+            .args(["test", "--offline", "--lib"])
+            .output()
+            .unwrap(),
+    );
+    let feedback = parse_trace(&fs::read_to_string(trace_path).unwrap()).unwrap();
+    for (index, (input, _)) in cases.into_iter().enumerate() {
+        let test = &feedback[&(index as u64 + 1)];
+        assert!(test.branches.is_empty());
+        assert_eq!(test.match_arms.len(), 1);
+        assert!(test.visited[&unsigned.trace_id].contains(&unsigned.entry));
+        let observed = &test.match_arms[&(signed.trace_id, source_block)];
+        assert_eq!(observed.len(), 3);
+        for arm in &signed.match_arms {
+            assert_eq!(arm.block, source_block);
+            let observation = observed
+                .iter()
+                .find(|entry| entry.target == arm.target)
+                .unwrap();
+            assert_eq!(observation.distance, u64::from(input.abs_diff(arm.value)));
+            assert_eq!(
+                test.visited[&signed.trace_id].contains(&arm.target),
+                input == arm.value
+            );
+        }
+    }
+}
+
+#[test]
 fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
     use rusty_unit_core::{
         distance::{Operator, int_distances},

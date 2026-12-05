@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::distance::Distances;
+use crate::distance::{Distances, MAX_DISTANCE};
 use crate::mir_model::{Branch, Function};
 
 #[derive(Debug)]
@@ -18,10 +18,19 @@ pub struct Observation {
 pub struct TestFeedback {
     pub visited: BTreeMap<u64, BTreeSet<usize>>,
     pub branches: BTreeMap<(u64, usize), Vec<Observation>>,
+    pub match_arms: BTreeMap<(u64, usize), Vec<MatchObservation>>,
+}
+
+/// Distance to one explicit arm when its switch was evaluated, whether taken or not.
+#[derive(Debug)]
+pub struct MatchObservation {
+    pub target: usize,
+    pub distance: u64,
 }
 
 /// Existing numeric block lines remain valid. New branch lines are:
 /// `branch test function source true_target false_target d_true d_false precise`.
+/// Integer switch lines are `match test function source target distance`.
 pub fn parse_trace(text: &str) -> Result<BTreeMap<u64, TestFeedback>, String> {
     let mut tests: BTreeMap<u64, TestFeedback> = BTreeMap::new();
     for (row, line) in text.lines().enumerate() {
@@ -48,7 +57,7 @@ pub fn parse_trace(text: &str) -> Result<BTreeMap<u64, TestFeedback>, String> {
             if true_target == false_target
                 || precise > 1
                 || (when_true == 0) == (when_false == 0)
-                || when_true.max(when_false) > if precise == 1 { 1_u64 << 32 } else { 1 }
+                || when_true.max(when_false) > if precise == 1 { MAX_DISTANCE } else { 1 }
             {
                 return Err(bad());
             }
@@ -67,6 +76,20 @@ pub fn parse_trace(text: &str) -> Result<BTreeMap<u64, TestFeedback>, String> {
                         precise: precise == 1,
                     },
                 });
+        } else if fields.len() == 6 && fields[0] == "match" {
+            let (test, function, source) = (number(1)?, number(2)?, index(number(3)?)?);
+            let (target, distance) = (index(number(4)?)?, number(5)?);
+            // The largest possible difference between two i32 values fits in u32.
+            if distance > u64::from(u32::MAX) {
+                return Err(bad());
+            }
+            tests
+                .entry(test)
+                .or_default()
+                .match_arms
+                .entry((function, source))
+                .or_default()
+                .push(MatchObservation { target, distance });
         } else {
             return Err(bad());
         }

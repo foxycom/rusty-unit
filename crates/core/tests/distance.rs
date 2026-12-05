@@ -1,4 +1,4 @@
-use rusty_unit_core::distance::{Operator, int_distances};
+use rusty_unit_core::distance::{MAX_DISTANCE, Operator, int_distances};
 
 #[test]
 fn all_operators_preserve_truth_and_exact_integer_extremes() {
@@ -66,7 +66,7 @@ fn wide_operands_stay_exact_until_the_distance_bound_is_reached() {
     // Values of every supported integer type convert losslessly to i128.
     let d = int_distances(Operator::Gt, i128::from(u64::MAX), 0, false, true);
     assert!(d.precise);
-    assert_eq!((d.when_true, d.when_false), (0, u64::MAX));
+    assert_eq!((d.when_true, d.when_false), (0, MAX_DISTANCE));
     // Differences beyond the bound clamp instead of escaping the trace format.
     let d = int_distances(Operator::Eq, i128::MAX, i128::MIN, false, false);
     assert!(d.precise);
@@ -74,6 +74,10 @@ fn wide_operands_stay_exact_until_the_distance_bound_is_reached() {
     let d = int_distances(Operator::Ne, i128::from(u64::MAX), i128::MIN, false, true);
     assert!(d.precise);
     assert_eq!((d.when_true, d.when_false), (0, 1_u64 << 32));
+    let d = int_distances(Operator::Ge, i128::MAX, i128::MIN, false, true);
+    assert_eq!((d.when_true, d.when_false), (0, MAX_DISTANCE));
+    let trace = format!("branch 7 42 0 1 2 {} {} 1", d.when_true, d.when_false);
+    assert!(rusty_unit_core::feedback::parse_trace(&trace).is_ok());
 }
 
 #[test]
@@ -87,6 +91,9 @@ fn malformed_or_out_of_range_feedback_is_rejected() {
         "branch 7 42 0 1 2 0 2 0",
         "branch 7 42 0 1 2 0 4294967297 1",
         "branch 7 42 0 1 2 0 1 2",
+        "match 7 42 0 1 4294967296",
+        "match 7 42 0 1 -1",
+        "match 7 42 0 1",
     ] {
         assert!(
             parse_trace(text).is_err(),
@@ -119,6 +126,7 @@ fn fitness_uses_best_observation_but_not_missing_or_mismatched_feedback() {
             operator: Some("lt".into()),
             negated: false,
         }],
+        match_arms: vec![],
     };
     let goal = BranchGoal {
         source: 0,

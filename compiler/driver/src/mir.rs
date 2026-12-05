@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use rustc_middle::mir::{Body, Operand, TerminatorKind, UnwindAction};
+use rustc_middle::mir::{BasicBlock, Body, Operand, TerminatorKind, UnwindAction};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Pos;
 use rustc_span::def_id::LOCAL_CRATE;
 
 use rusty_unit_core::graph::control_dependence;
-use rusty_unit_core::mir_model::{self as model, Block, Edge, EdgeKind, SourceLocation};
+use rusty_unit_core::mir_model::{self as model, Block, Edge, EdgeKind, MatchArm, SourceLocation};
 
 pub struct Options {
     pub output: PathBuf,
@@ -125,6 +125,11 @@ impl Options {
                 }
             }
             functions.push(model::Function {
+                match_arms: body
+                    .basic_blocks
+                    .indices()
+                    .flat_map(|block| match_arms(tcx, body, block))
+                    .collect(),
                 branches: branches
                     .into_iter()
                     .map(|branch| model::Branch {
@@ -171,6 +176,40 @@ impl Options {
             serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?,
         )
     }
+}
+
+/// Use the same original MIR identities and subset for analysis and instrumentation.
+pub(crate) fn match_arms<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    block: BasicBlock,
+) -> Vec<MatchArm> {
+    let data = &body.basic_blocks[block];
+    let TerminatorKind::SwitchInt { discr, targets } = &data.terminator.kind else {
+        return Vec::new();
+    };
+    if data.is_cleanup || discr.ty(&body.local_decls, tcx) != tcx.types.i32 {
+        return Vec::new();
+    }
+
+    let mut target_counts = BTreeMap::new();
+    for (_, target) in targets.iter() {
+        *target_counts.entry(target).or_insert(0_usize) += 1;
+    }
+    targets
+        .iter()
+        .filter(|&(_, target)| {
+            target != targets.otherwise()
+                && target_counts[&target] == 1
+                && !body.basic_blocks[target].is_cleanup
+        })
+        .map(|(bits, target)| MatchArm {
+            block: block.as_usize(),
+            target: target.as_usize(),
+            // SwitchInt stores the discriminant's bit pattern, not a signed value.
+            value: bits as i32,
+        })
+        .collect()
 }
 
 fn block_edges(body: &Body<'_>, block: rustc_middle::mir::BasicBlock) -> Vec<Edge> {

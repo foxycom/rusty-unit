@@ -291,9 +291,9 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Extend the supported type/ownership model and add integer match-arm distances in
-separate milestones. The native engine has a bounded DynaMOSA mode over the
-existing Boolean branch feedback. The Java implementation remains a source reference
+Extend the supported type/ownership model and connect the measured integer arm
+distances to engine evaluation. The native engine has a bounded DynaMOSA mode over
+Boolean branch feedback. The Java implementation remains a source reference
 only; see the [roadmap](../../ROADMAP.md).
 
 ## First branch-distance and fitness milestone
@@ -314,7 +314,6 @@ later mutation or `StorageDead`, not reloaded at the switch; a comparison
 defined in one block is snapshotted in that block for switches elsewhere.
 Unmodeled writes/effects abandon provenance. Other boolean switches use
 explicitly marked binary 0/1 feedback, including unsupported operand types.
-Integer `match` switches are not distance-instrumented yet.
 
 Arithmetic is shared between the driver tests and the small std-only runtime.
 Operands of every integer type that converts losslessly to `i128` (signed
@@ -342,6 +341,27 @@ distance, precision and `approach_level + d/(d+1)`. A directly evaluated predica
 has approach level zero. For an unevaluated predicate, only an unambiguous acyclic
 chain of labeled boolean control prerequisites is currently supported. Ambiguous
 dependencies, unobserved loops, mismatched targets, or missing/inconsistent traces
-return `None`, not an invented fitness value. General CFG fitness and the original
-native Rust engine integration remain future work. Java is retained only as a
-reference for that migration.
+return `None`, not an invented fitness value. General CFG and integer arm fitness
+remain future work. Java is retained only as a source reference.
+
+### Integer switch arms
+
+For an original MIR `SwitchInt` on an `i32` discriminant, the MIR report adds
+`match_arms` with source block (`block`), target block and signed value. Only
+explicit values whose target is unique within the switch and distinct from
+`otherwise` are included. Shared targets, default edges, cleanup blocks and
+other types have no arm distances. Normal block coverage is unchanged.
+The field is additive in MIR schemas 1 and 2; older reports without it read as
+an empty list.
+
+The monitor records the absolute difference to **each** included value before
+executing the original switch, including positive distances for arms not taken.
+The largest possible distance is `u32::MAX`. Existing block and Boolean trace
+records are unchanged.
+
+```text
+match test_id function_id source_block target_block distance
+```
+
+Arm observations are parsed but are not yet used by engine fitness, seeding or
+DynaMOSA. This measures MIR edges, not arbitrary source-level pattern syntax.

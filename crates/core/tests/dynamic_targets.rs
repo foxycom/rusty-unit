@@ -55,6 +55,7 @@ fn dynamic_dependencies_keep_labeled_acyclic_chains_only() {
             branch(7, 6, 9),
             branch(8, 9, 2),
         ],
+        match_arms: vec![],
     };
     let id = |source_block, outcome| BranchGoalId {
         function_id: 1,
