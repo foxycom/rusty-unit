@@ -439,3 +439,34 @@ fn collect_feedback(
     }
     Ok(())
 }
+
+#[cfg(test)]
+impl BatchEvaluation {
+    pub(super) fn for_test(cases: Vec<(u64, CaseOutcome, Vec<BranchGoalId>)>) -> Self {
+        let cases = cases
+            .into_iter()
+            .map(|(id, outcome, covered)| CaseEvaluation {
+                id,
+                outcome,
+                covered_blocks: Vec::new(),
+                branch_fitness: covered
+                    .into_iter()
+                    .map(|goal| BranchEvaluation {
+                        goal,
+                        fitness: Fitness::direct(0, true),
+                    })
+                    .collect(),
+                match_arm_fitness: Vec::new(),
+            })
+            .collect();
+        Self {
+            schema_version: 1,
+            status: BatchStatus::Complete,
+            error: None,
+            total_blocks: 0,
+            branch_goals: Vec::new(),
+            match_arm_goals: BTreeSet::new(),
+            cases,
+        }
+    }
+}

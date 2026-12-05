@@ -145,3 +145,66 @@ fn fitness_uses_best_observation_but_not_missing_or_mismatched_feedback() {
     assert_eq!(fitness.score, 0.0);
     assert!(fitness.precise);
 }
+
+#[test]
+fn approach_level_and_prerequisite_guards_match_control_dependence() {
+    use rusty_unit_core::{
+        feedback::{BranchGoal, branch_fitness, parse_trace},
+        graph::control_dependence,
+        mir_model::{Branch, Function},
+    };
+    let branch = |block, true_target, false_target| Branch {
+        block,
+        true_target,
+        false_target,
+        strategy: "int_comparison".into(),
+        operator: Some("eq".into()),
+        negated: false,
+    };
+    // 0 -> (1, 4), 1 -> (2, 4), 2 -> (3, 4), 3 -> [], 4 -> []
+    let function = Function {
+        name: "nested".into(),
+        global_id: "nested".into(),
+        trace_id: 42,
+        src_file_path: String::new(),
+        entry: 0,
+        blocks: Vec::new(),
+        edges: Vec::new(),
+        control_dependence: control_dependence(
+            &[vec![1, 4], vec![2, 4], vec![3, 4], vec![], vec![]],
+            0,
+        ),
+        branches: vec![branch(0, 1, 4), branch(1, 2, 4), branch(2, 3, 4)],
+        match_arms: vec![],
+    };
+    let leaf_true = BranchGoal {
+        source: 2,
+        outcome: true,
+    };
+
+    // Missed at root (block 0): approach_level = 2, distance = 9 -> 2 + 9/10.
+    let at_root = parse_trace("1 42 0\n1 42 4\nbranch 1 42 0 1 4 9 0 1").unwrap();
+    let fitness = branch_fitness(&function, leaf_true, &at_root[&1]).unwrap();
+    assert_eq!(fitness.approach_level, 2);
+    assert_eq!(fitness.branch_distance, 9);
+    assert!(fitness.precise);
+    assert!((fitness.score - 2.9).abs() < 1e-12);
+
+    // Passed block 0, missed at block 1: approach_level = 1, distance = 3 -> 1 + 3/4.
+    let at_mid =
+        parse_trace("2 42 0\n2 42 1\n2 42 4\nbranch 2 42 0 1 4 0 5 1\nbranch 2 42 1 2 4 3 0 1")
+            .unwrap();
+    let fitness = branch_fitness(&function, leaf_true, &at_mid[&2]).unwrap();
+    assert_eq!(fitness.approach_level, 1);
+    assert_eq!(fitness.branch_distance, 3);
+    assert!((fitness.score - 1.75).abs() < 1e-12);
+
+    // Satisfied prerequisite (distance == 0) without observing the dependent branch
+    // must conservatively return None instead of fabricating zero distance.
+    let missing_child = parse_trace("3 42 0\nbranch 3 42 0 1 4 0 5 1").unwrap();
+    assert!(branch_fitness(&function, leaf_true, &missing_child[&3]).is_none());
+
+    // No ancestor observed at all returns None.
+    let no_hit = parse_trace("4 99 0").unwrap();
+    assert!(branch_fitness(&function, leaf_true, &no_hit[&4]).is_none());
+}

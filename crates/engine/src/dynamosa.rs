@@ -119,3 +119,96 @@ pub(super) fn goal_schema_version(evaluation: &BatchEvaluation) -> u32 {
         2
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rusty_unit_core::feedback::BranchGoalId;
+    use rusty_unit_core::graph::control_dependence;
+    use rusty_unit_core::mir_model::{Analysis, Branch, Function};
+    use rusty_unit_core::test_case::{Literal, Statement, TestCase, ValueId};
+
+    use super::*;
+
+    fn program(id: u64, statements: usize) -> SavedProgram {
+        SavedProgram {
+            id,
+            program: TestCase {
+                schema_version: 1,
+                statements: (0..statements)
+                    .map(|index| Statement::Literal {
+                        result: ValueId(index as u32),
+                        value: Literal::I32(0),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn archive_retains_shortest_then_earliest_representative_across_goals() {
+        let mir = Analysis {
+            schema_version: 1,
+            name: "demo".into(),
+            compiler: "test".into(),
+            mir_stage: "built".into(),
+            functions: vec![Function {
+                name: "target".into(),
+                global_id: "target".into(),
+                trace_id: 1,
+                src_file_path: "src/lib.rs".into(),
+                entry: 0,
+                blocks: Vec::new(),
+                edges: Vec::new(),
+                control_dependence: control_dependence(&[vec![1, 2], vec![], vec![]], 0),
+                branches: vec![Branch {
+                    block: 0,
+                    true_target: 1,
+                    false_target: 2,
+                    strategy: "int_comparison".into(),
+                    operator: Some("eq".into()),
+                    negated: false,
+                }],
+                match_arms: Vec::new(),
+            }],
+            comparison_constants: BTreeMap::new(),
+            string_targets: BTreeSet::new(),
+            result_string_targets: BTreeSet::new(),
+            duration_result_string_targets: BTreeSet::new(),
+        };
+        let selected = BTreeSet::from(["target"]);
+        let mut archive = DynamicSearch::new(&mir, &selected);
+        let goal_true = BranchGoalId {
+            function_id: 1,
+            source_block: 0,
+            outcome: true,
+        };
+        let goal_false = BranchGoalId {
+            function_id: 1,
+            source_block: 0,
+            outcome: false,
+        };
+
+        // Initial batch: candidate 1 (len 3) covers false, candidate 2 (len 5) covers true,
+        // candidate 3 (len 1) fails and must never enter the archive.
+        archive.update(
+            &[program(1, 3), program(2, 5), program(3, 1)],
+            &BatchEvaluation::for_test(vec![
+                (1, CaseOutcome::Passed, vec![goal_false]),
+                (2, CaseOutcome::Passed, vec![goal_true]),
+                (3, CaseOutcome::Failed, vec![goal_true, goal_false]),
+            ]),
+        );
+        assert_eq!(archive.representatives(), BTreeSet::from([1, 2]));
+
+        // Second batch: candidate 4 (len 2) replaces candidate 2 for goal_true;
+        // candidate 5 (len 3) ties candidate 1 on length for goal_false, so candidate 1 wins.
+        archive.update(
+            &[program(4, 2), program(5, 3)],
+            &BatchEvaluation::for_test(vec![
+                (4, CaseOutcome::Passed, vec![goal_true]),
+                (5, CaseOutcome::Passed, vec![goal_false]),
+            ]),
+        );
+        assert_eq!(archive.representatives(), BTreeSet::from([1, 4]));
+    }
+}
