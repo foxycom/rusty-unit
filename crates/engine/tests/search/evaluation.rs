@@ -94,6 +94,85 @@ pub fn unrelated(x: i32) -> i32 {
 }
 
 #[test]
+fn evaluation_reports_only_observed_match_arm_fitness_and_replays_archive() {
+    let fixture = Fixture::new(
+        r#"
+pub fn target(x: i32) -> i32 {
+    if x == 5 {
+        classify(4) + classify(7)
+    } else {
+        std::hint::black_box(0)
+    }
+}
+
+#[inline(never)]
+pub fn classify(x: i32) -> i32 {
+    match x {
+        7 => std::hint::black_box(1),
+        20 => std::hint::black_box(2),
+        _ => std::hint::black_box(3),
+    }
+}
+"#,
+    );
+    let mut config = fixture.config("match-arms");
+    config.samples = 12;
+    let root = config.output.clone();
+    let summary = search_with_algorithm(config, Algorithm::ConstantSeeding).unwrap();
+    let report = read_report(&root);
+    assert_eq!(report["status"], "complete");
+    let mir: Analysis = serde_json::from_slice(&fs::read(root.join("mir.json")).unwrap()).unwrap();
+    let classify = mir.functions.iter().find(|f| f.name == "classify").unwrap();
+    assert_eq!(classify.match_arms.len(), 2);
+    assert_eq!(report["match_arm_goals"].as_array().unwrap().len(), 2);
+
+    let target_case = |matches| {
+        let candidate = summary
+            .candidates
+            .iter()
+            .find(|case| case.function == "target" && (case.arguments == [5]) == matches)
+            .unwrap();
+        &report["cases"][candidate.id as usize - 1]
+    };
+    let measured = target_case(true);
+    assert_eq!(measured["outcome"], "passed");
+    let fitness = measured["match_arm_fitness"].as_array().unwrap();
+    assert_eq!(fitness.len(), 2);
+    for arm in &classify.match_arms {
+        let (distance, score) = match arm.value {
+            7 => (0, 0.0),
+            20 => (13, 13.0 / 14.0),
+            other => panic!("unexpected match value: {other}"),
+        };
+        let goal = json!({
+            "function_id": classify.trace_id,
+            "source_block": arm.block,
+            "target_block": arm.target,
+        });
+        assert!(
+            report["match_arm_goals"]
+                .as_array()
+                .unwrap()
+                .contains(&goal)
+        );
+        let mut expected = goal;
+        expected["approach_level"] = json!(0);
+        expected["branch_distance"] = json!(distance);
+        expected["precise"] = json!(true);
+        expected["score"] = json!(score);
+        assert!(fitness.contains(&expected), "{fitness:?}");
+    }
+    let unvisited = target_case(false);
+    assert_eq!(unvisited["outcome"], "passed");
+    assert_eq!(unvisited["match_arm_fitness"], json!([]));
+    assert!(summary.archive.iter().any(|case| measured["id"] == case.id));
+    let verification = fs::read_to_string(root.join("verification.stdout")).unwrap();
+    assert!(verification.contains("test result: ok."));
+    let archived_rust = fs::read_to_string(root.join("crate/src/lib.rs")).unwrap();
+    assert!(!archived_rust.contains("rusty_monitor"));
+}
+
+#[test]
 fn evaluation_reports_compiler_rejection_without_claiming_candidates_ran() {
     let fixture = Fixture::new(
         r#"
@@ -114,6 +193,7 @@ pub fn target(x: i32) -> i32 { x }
         assert_eq!(case["outcome"], "not_run");
         assert_eq!(case["covered_blocks"], json!([]));
         assert_eq!(case["branch_fitness"], json!([]));
+        assert_eq!(case["match_arm_fitness"], json!([]));
     }
     assert!(!result.join("summary.json").exists());
 }

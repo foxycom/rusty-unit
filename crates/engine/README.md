@@ -201,6 +201,14 @@ normalized score. An absent goal measurement means unknown, not zero. Failed
 tests do not contribute coverage or fitness. Generic coverage and fitness are
 credited only when the program directly calls the catalog-selected target.
 
+The additive `match_arm_goals` list identifies reachable, exported integer arm
+goals by `function_id`, `source_block`, and `target_block`. Each candidate's
+`match_arm_fitness` lists only directly observed goals with the same fitness
+fields as Boolean branches: approach level zero, the minimum measured distance
+across switch executions, precise feedback, and normalized score. Zero distance
+means the arm was taken; a missing entry means its distance is unknown. These
+fields are diagnostic only and do not affect parent selection or the archive.
+
 The report also records instrumented-batch failures: compilation failure,
 timeout, execution error, or incomplete feedback. A case known to have started
 but not finished before a timeout is marked `timed_out`; cases without a
@@ -209,7 +217,7 @@ An unsuccessful batch publishes no coverage or fitness and is not archived.
 Compiler diagnostic records appear in `execution.stdout`; see
 `execution.stderr` for Cargo and monitor messages. The report's `complete`
 status describes the instrumented batch, not the later archive replay.
-The fixed-target and DynaMOSA modes use this feedback to select parents. The
+The fixed-target and DynaMOSA modes use Boolean feedback to select parents. The
 other modes retain their original single-batch policies.
 
 Except for DynaMOSA's per-goal representatives, the archive retains a passing

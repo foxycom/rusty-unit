@@ -213,6 +213,11 @@ pub struct Fitness {
 }
 
 impl Fitness {
+    /// Fitness for a goal whose predicate or switch was actually evaluated.
+    pub fn direct(branch_distance: u64, precise: bool) -> Self {
+        Self::new(0, branch_distance, precise)
+    }
+
     fn new(approach_level: usize, branch_distance: u64, precise: bool) -> Self {
         let distance = branch_distance as f64;
         Self {
@@ -238,7 +243,7 @@ pub fn branch_fitness(
         .find(|branch| branch.block == goal.source)?;
     if let Some((distance, precise)) = observed(function.trace_id, branch, goal.outcome, feedback)?
     {
-        return Some(Fitness::new(0, distance, precise));
+        return Some(Fitness::direct(distance, precise));
     }
     let mut current = goal.source;
     let mut seen = BTreeSet::new();

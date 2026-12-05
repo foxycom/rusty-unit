@@ -291,8 +291,8 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Extend the supported type/ownership model and connect the measured integer arm
-distances to engine evaluation. The native engine has a bounded DynaMOSA mode over
+Extend the supported type/ownership model and use the measured integer arm
+fitness in search. The native engine has a bounded DynaMOSA mode over
 Boolean branch feedback. The Java implementation remains a source reference
 only; see the [roadmap](../../ROADMAP.md).
 
@@ -363,5 +363,6 @@ records are unchanged.
 match test_id function_id source_block target_block distance
 ```
 
-Arm observations are parsed but are not yet used by engine fitness, seeding or
-DynaMOSA. This measures MIR edges, not arbitrary source-level pattern syntax.
+The engine reports directly observed arm fitness but does not yet use it for
+selection, seeding or DynaMOSA. This measures MIR edges, not arbitrary
+source-level pattern syntax.

@@ -42,12 +42,28 @@ struct BranchEvaluation {
     fitness: Fitness,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct MatchArmGoalId {
+    function_id: u64,
+    source_block: usize,
+    target_block: usize,
+}
+
+#[derive(Serialize)]
+struct MatchArmEvaluation {
+    #[serde(flatten)]
+    goal: MatchArmGoalId,
+    #[serde(flatten)]
+    fitness: Fitness,
+}
+
 #[derive(Serialize)]
 pub(super) struct CaseEvaluation {
     pub(super) id: u64,
     pub(super) outcome: CaseOutcome,
     pub(super) covered_blocks: Vec<(u64, usize)>,
     branch_fitness: Vec<BranchEvaluation>,
+    match_arm_fitness: Vec<MatchArmEvaluation>,
 }
 
 impl CaseEvaluation {
@@ -78,6 +94,7 @@ pub(super) struct BatchEvaluation {
     pub(super) error: Option<String>,
     pub(super) total_blocks: usize,
     pub(super) branch_goals: Vec<BranchGoalId>,
+    match_arm_goals: BTreeSet<MatchArmGoalId>,
     pub(super) cases: Vec<CaseEvaluation>,
 }
 
@@ -147,6 +164,7 @@ struct Objectives<'a> {
     by_name: BTreeMap<&'a str, &'a Function>,
     blocks: BTreeSet<(u64, usize)>,
     goals: BTreeMap<u64, Vec<BranchGoalId>>,
+    match_arm_goals: BTreeSet<MatchArmGoalId>,
     generic_ids: &'a BTreeSet<u64>,
 }
 
@@ -154,6 +172,7 @@ impl<'a> Objectives<'a> {
     fn new(mir: &'a Analysis, selected: &BTreeSet<&str>, generic_ids: &'a BTreeSet<u64>) -> Self {
         let mut blocks = BTreeSet::new();
         let mut goals = BTreeMap::new();
+        let mut match_arm_goals = BTreeSet::new();
         for function in mir
             .functions
             .iter()
@@ -177,12 +196,24 @@ impl<'a> Objectives<'a> {
             if !local.is_empty() {
                 goals.insert(id, local);
             }
+            match_arm_goals.extend(
+                function
+                    .match_arms
+                    .iter()
+                    .filter(|arm| blocks.contains(&(id, arm.block)))
+                    .map(|arm| MatchArmGoalId {
+                        function_id: id,
+                        source_block: arm.block,
+                        target_block: arm.target,
+                    }),
+            );
         }
         Self {
             by_id: mir.functions.iter().map(|f| (f.trace_id, f)).collect(),
             by_name: mir.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
             blocks,
             goals,
+            match_arm_goals,
             generic_ids,
         }
     }
@@ -240,7 +271,53 @@ impl<'a> Objectives<'a> {
                 }
             }
         }
+        case.match_arm_fitness = self.measure_match_arms(test, &direct_generic_ids)?;
         Ok(())
+    }
+
+    fn measure_match_arms(
+        &self,
+        test: &TestFeedback,
+        direct_generic_ids: &BTreeSet<u64>,
+    ) -> Result<Vec<MatchArmEvaluation>> {
+        let mut best = BTreeMap::<MatchArmGoalId, u64>::new();
+        for (&(id, source), observations) in &test.match_arms {
+            let Some(body) = self.by_id.get(&id) else {
+                continue;
+            };
+            if !self.blocks.contains(&(id, body.entry))
+                || (self.generic_ids.contains(&id) && !direct_generic_ids.contains(&id))
+            {
+                continue;
+            }
+            let visited = test
+                .visited
+                .get(&id)
+                .filter(|visited| visited.contains(&source))
+                .ok_or("integer switch feedback has no matching block visit")?;
+            for observation in observations {
+                let goal = MatchArmGoalId {
+                    function_id: id,
+                    source_block: source,
+                    target_block: observation.target,
+                };
+                if !self.match_arm_goals.contains(&goal)
+                    || (observation.distance == 0 && !visited.contains(&observation.target))
+                {
+                    return Err("integer switch feedback does not match the MIR analysis".into());
+                }
+                best.entry(goal)
+                    .and_modify(|distance| *distance = (*distance).min(observation.distance))
+                    .or_insert(observation.distance);
+            }
+        }
+        Ok(best
+            .into_iter()
+            .map(|(goal, distance)| MatchArmEvaluation {
+                goal,
+                fitness: Fitness::direct(distance, true),
+            })
+            .collect())
     }
 }
 
@@ -267,6 +344,7 @@ pub(super) fn evaluate(
         error: None,
         total_blocks: objectives.blocks.len(),
         branch_goals: objectives.goals.values().flatten().copied().collect(),
+        match_arm_goals: objectives.match_arm_goals.clone(),
         cases: candidates
             .iter()
             .map(|candidate| CaseEvaluation {
@@ -278,6 +356,7 @@ pub(super) fn evaluate(
                     .unwrap_or(CaseOutcome::Unknown),
                 covered_blocks: Vec::new(),
                 branch_fitness: Vec::new(),
+                match_arm_fitness: Vec::new(),
             })
             .collect(),
     };
@@ -326,6 +405,7 @@ pub(super) fn evaluate(
                 for case in &mut report.cases {
                     case.covered_blocks.clear();
                     case.branch_fitness.clear();
+                    case.match_arm_fitness.clear();
                 }
                 report.fail(BatchStatus::IncompleteFeedback, error);
             }
