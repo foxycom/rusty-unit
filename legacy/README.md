@@ -8,11 +8,10 @@ dependency versions remain recoverable from Git, not maintained as a second buil
 Root `make` / `make build` builds Rust only. Do not initialize the old compiler
 submodule or install Java/Gradle to work on the modern implementation.
 
-- `compiler/`: the 2022 compiler adapter. Retained
-  to reference richer HIR type/trait/generic handling and the original MIR
-  instrumentation/testability transformations not yet covered by modern tests.
-- `java/`: the original generator. Retained for typed test cases, ownership and
-  borrowing rules, mutation, crossover, seeding and DynaMOSA/reference tests.
+- `compiler/`: **retired** (removed after verifying HIR, MIR, generic/trait-bound,
+  and instrumentation parity for the intended modern subset; recoverable from Git).
+- `java/`: the original generator. Retained until its final retirement step after
+  all parity checks are verified.
 
 These are source references, not supported executable builds. Historical paths
 inside them deliberately remain unchanged; their original layout can be recovered
@@ -42,9 +41,9 @@ No remaining acceptance case for the intended modern subset depends on `legacy/c
 | Legacy test / component | Modern coverage | Status |
 | --- | --- | --- |
 | `CDGTest.java` | `crates/core/src/graph.rs`, `crates/core/tests/dynamic_targets.rs` | Covered (virtual exit, unreachable/nonterminating exclusions, nested branches, acyclic chains) |
-| `BasicBlockTest.java` | `crates/core/src/feedback.rs`, `crates/core/tests/distance.rs` | Direct distances covered; add explicit unit checks for `approach_level > 0` (`level + d / (d + 1)`) and zero-distance prerequisite guards |
+| `BasicBlockTest.java` | `crates/core/src/feedback.rs`, `crates/core/tests/distance.rs` | Covered (direct distances, `approach_level > 0`, and zero-distance prerequisite guards) |
 | `FNDSImplTest.java`, `RankSelection.java` | `crates/core/src/selection.rs`, `crates/core/tests/selection.rs`, `crates/engine/src/selection.rs` | Preference fronts, Pareto fronts, and SVD covered; deterministic top-4 round-robin replaces probabilistic rank bias |
-| `DefaultArchiveTest.java`, `DynaMOSA.java` | `crates/engine/src/dynamosa.rs`, `crates/engine/tests/search/dynamosa.rs` | Bounded per-callable DynaMOSA covered; add explicit unit check for multi-goal preservation and equal-length ID tie-breaking |
+| `DefaultArchiveTest.java`, `DynaMOSA.java` | `crates/engine/src/dynamosa.rs`, `crates/engine/tests/search/dynamosa.rs` | Covered (bounded per-callable DynaMOSA, multi-goal preservation, and equal-length ID tie-breaking) |
 | `DefaultMutation.java`, `SeedOptions.java` | `crates/engine/src/{mutation,seeding}.rs`, `crates/engine/tests/search/{mutation,seeding}.rs` | Bounded `scalar-mutation` (±1), `structural-mutation` (insert + dependent removal), `constant-seeding`, and `callable-seeding` covered; Gaussian deltas and variable-replacement-on-delete are intentionally omitted |
 | `SinglePointFixedCrossoverTest.java`, `TestCaseTest.java`, `AbstractStructTest.java`, `RefTest.java` | `crates/core/tests/{structural_edit,test_case,associated_case,borrow_case,generic_case,generic_struct_case,generic_method_case}.rs`, `crates/engine/tests/search/crossover.rs` | Covered for typed IR v1–v10, scoped borrows/reborrows, concrete generic structs/methods, and closed-scope crossover (`satisfyParameters` cross-binding intentionally omitted) |
 | `Enum`, `Tuple`, `Array`, `Slice`, `Option`, `Vec`, `String`, `Float`, `Char`, `UInt` | `crates/core/src/test_case.rs` (`i32`, `bool`, `&str`, structs) | Explicitly outside the current bounded subset; tracked as future crate-coverage extensions |

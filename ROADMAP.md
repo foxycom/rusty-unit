@@ -1,7 +1,7 @@
 # RustyUnit modernization
 
-Work in small, independently verifiable milestones. Preserve the 2022 compiler
-implementation and the Java implementation under `legacy/` as references. The active development
+Work in small, independently verifiable milestones. Retain only the remaining
+reference material under `legacy/` until parity retirement is complete. The active development
 workspace is the root `Cargo.toml`; do not reconnect Java as a production runtime.
 
 ## Accepted direction: native Rust engine
@@ -301,16 +301,16 @@ references, not an alternate supported application.
     targets, float/char/unsigned switch tracing, MIR testability rewrites,
     Gaussian integer deltas, variable-replacement-on-delete, probabilistic rank
     bias, and cross-parent `satisfyParameters` rebinding.
-  - Remaining modern parity checks before retiring `legacy/java/`: explicit
-    unit checks for `approach_level > 0` branch fitness and multi-goal archive
-    replacement/tie-breaking.
-- After generics/traits and instrumentation parity for the intended subset: remove
-  the old compiler source reference if no remaining acceptance case depends on it.
-  The audit found no remaining dependency on `legacy/compiler/`.
-- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures (plus the two
-  remaining archive/approach-level checks): remove the remaining Java reference
-  tree and legacy runtime/experiment adapters. Preserve necessary research data
-  separately from obsolete executable code.
+  - Completed modern parity checks: explicit unit checks for `approach_level > 0`
+    branch fitness (`crates/core/tests/distance.rs`) and multi-goal archive
+    replacement/tie-breaking (`crates/engine/src/dynamosa.rs`).
+- **Retired:** the 2022 compiler reference under `legacy/compiler/` has been
+  removed after verifying no remaining acceptance case for the intended subset
+  depends on it; it remains recoverable from Git history.
+- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures (including
+  the archive and approach-level checks above): remove the remaining Java
+  reference tree (`legacy/java/`) and legacy runtime/experiment adapters.
+  Preserve necessary research data separately from obsolete executable code.
 - For every removal: search active source, build/CI/editor configuration, docs and
   tests for the old path; update links, run modern checks, and describe exactly
   what was removed. Original source remains recoverable from Git; do not retain
@@ -377,10 +377,11 @@ arbitrary method/borrow chains. IR support for scalar
 result chains remains a foundation rather than a general search policy. The derived
 `test-cases.json` is versioned separately from existing HIR/MIR/summary formats.
 
-Java and old compiler references are isolated under `legacy/`, never loaded by
+The remaining Java reference is isolated under `legacy/java/`, never loaded by
 the active workspace. Root make targets build Rust only; the obsolete upstream
-compiler submodule and abandoned writer have been removed. Retire remaining
-reference components as their rules are captured by modern tests; see `legacy/README.md`.
+compiler submodule, abandoned writer, and 2022 compiler reference (`legacy/compiler/`)
+have been removed. Retire the remaining Java reference after final parity checks;
+see `legacy/README.md`.
 
 ## Using RustyUnit on other crates
 

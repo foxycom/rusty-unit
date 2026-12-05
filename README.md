@@ -62,9 +62,10 @@ and output details.
 
 ## References and remaining work
 
-[legacy/](legacy/README.md) contains the Java and 2022 compiler source references,
-not active builds. They are retained only for behavior that has not yet been ported
-and tested; obsolete entry points and the unused compiler submodule were removed.
+[legacy/](legacy/README.md) contains the remaining Java source reference,
+not active builds. It is retained only until remaining search/operator parity
+is finalized; the 2022 compiler reference, obsolete entry points, and the unused
+compiler submodule were removed and remain recoverable from Git.
 `evaluation/` and `experiments/` are historical research assets, not active
 workspace packages. The [roadmap](ROADMAP.md) records migration and retirement
 criteria, plus the deferred decision about serverless experiment storage.

@@ -7,7 +7,8 @@ The execution-feedback smoke test uses a tiny test-only generator. Initial integ
 comparison distances and branch-goal fitness are available; the original Java
 search loop remains as a reference under `legacy/java`. The native Rust engine
 now provides an initial limited random-search baseline.
-The original compiler and its old toolchain are isolated under `legacy/compiler`.
+The 2022 compiler reference has been retired from `legacy/compiler` and remains
+recoverable from Git history.
 
 ## Build and verify
 
@@ -49,9 +50,9 @@ Cargo/rustc queries. `rust-analyzer.rustc.source = "discover"` enables discovery
 of compiler sources installed with `rustc-dev`; `rust-src` supplies the standard
 library sources and is included in our toolchain file.
 
-The old parent manifest and its 2022 selector have moved to `legacy/compiler`.
+The old parent manifest and its 2022 selector were retired with `legacy/compiler`.
 They no longer shadow active code or trigger old-toolchain discovery here.
-The old compiler is a reference only and intentionally not linked in the editor.
+The active workspace is rooted at `Cargo.toml`.
 After changing settings, run **rust-analyzer: Restart server** if needed.
 
 See the official [linked-projects configuration](https://rust-analyzer.github.io/book/configuration.html#rust-analyzerlinkedprojects)
