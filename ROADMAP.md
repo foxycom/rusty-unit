@@ -1,8 +1,9 @@
 # RustyUnit modernization
 
-Work in small, independently verifiable milestones. Retain only the remaining
-reference material under `legacy/` until parity retirement is complete. The active development
-workspace is the root `Cargo.toml`; do not reconnect Java as a production runtime.
+Work in small, independently verifiable milestones. Historical Java and 2022
+compiler references have been retired after parity verification and remain
+recoverable from Git history. The active development workspace is the root
+`Cargo.toml`; do not reconnect Java as a production runtime.
 
 ## Accepted direction: native Rust engine
 
@@ -58,7 +59,7 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
 - [x] Format generated Rust tests before export.
 - [x] Generate tests for callable parsers with one shared string argument.
-- [ ] Verify remaining legacy operator and search parity before retiring the references.
+- [x] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
 
@@ -293,7 +294,7 @@ The legacy Gradle dependency/build files, settings and JDK selector were removed
 do not restore them to run the modern project. Remaining Java files are source
 references, not an alternate supported application.
 
-- **Parity audit completed (see `legacy/README.md`):**
+- **Parity audit completed:**
   - Constructor, receiver, borrow/reborrow, generic bound, mutation, seeding,
     crossover, selection, and bounded DynaMOSA rules are represented by modern
     tests for the supported subset.
@@ -304,13 +305,11 @@ references, not an alternate supported application.
   - Completed modern parity checks: explicit unit checks for `approach_level > 0`
     branch fitness (`crates/core/tests/distance.rs`) and multi-goal archive
     replacement/tie-breaking (`crates/engine/src/dynamosa.rs`).
-- **Retired:** the 2022 compiler reference under `legacy/compiler/` has been
-  removed after verifying no remaining acceptance case for the intended subset
-  depends on it; it remains recoverable from Git history.
-- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures (including
-  the archive and approach-level checks above): remove the remaining Java
-  reference tree (`legacy/java/`) and legacy runtime/experiment adapters.
-  Preserve necessary research data separately from obsolete executable code.
+- **Retired:** both the 2022 compiler reference (`legacy/compiler/`) and the Java
+  reference tree (`legacy/java/` and `legacy/README.md`) have been removed after
+  verifying parity for the intended modern subset; both remain recoverable from
+  Git history. `experiments/` and `evaluation/` stay preserved as separate
+  research assets.
 - For every removal: search active source, build/CI/editor configuration, docs and
   tests for the old path; update links, run modern checks, and describe exactly
   what was removed. Original source remains recoverable from Git; do not retain
@@ -377,11 +376,10 @@ arbitrary method/borrow chains. IR support for scalar
 result chains remains a foundation rather than a general search policy. The derived
 `test-cases.json` is versioned separately from existing HIR/MIR/summary formats.
 
-The remaining Java reference is isolated under `legacy/java/`, never loaded by
-the active workspace. Root make targets build Rust only; the obsolete upstream
-compiler submodule, abandoned writer, and 2022 compiler reference (`legacy/compiler/`)
-have been removed. Retire the remaining Java reference after final parity checks;
-see `legacy/README.md`.
+All legacy Java and 2022 compiler reference trees have been retired and removed
+from the repository (recoverable from Git history). Root make targets build Rust
+only; `experiments/` and `evaluation/` remain separate non-workspace research
+assets.
 
 ## Using RustyUnit on other crates
 

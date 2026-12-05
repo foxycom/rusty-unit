@@ -4,11 +4,10 @@ This embeds `rustc_driver` from `nightly-2026-12-04`. By default it passes compi
 through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, and
 experimental normal-flow block instrumentation for a small subset of Rust.
 The execution-feedback smoke test uses a tiny test-only generator. Initial integer
-comparison distances and branch-goal fitness are available; the original Java
-search loop remains as a reference under `legacy/java`. The native Rust engine
-now provides an initial limited random-search baseline.
-The 2022 compiler reference has been retired from `legacy/compiler` and remains
-recoverable from Git history.
+comparison distances and branch-goal fitness are available, and the native Rust
+engine implements the supported search modes including bounded DynaMOSA. Both
+the 2022 compiler reference and the original Java reference tree have been
+retired from `legacy/` and remain recoverable from Git history.
 
 ## Build and verify
 
