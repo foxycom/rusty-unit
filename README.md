@@ -29,7 +29,8 @@ make search-example
 
 `make search-example` runs the small library example with seed 42 and 64 candidates,
 then prints the path to its run summary and archived tests. Each run uses a new
-output directory. No original source files are modified.
+output directory. No original source files are modified. The run also saves
+per-candidate coverage and available branch fitness in `evaluations.json`.
 
 Additional targets: `make test-core`, `make analyze-example`, `make feedback-example`,
 `make distance-example`, and `make mutation-example`. Use `make seeding-example`

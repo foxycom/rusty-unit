@@ -113,6 +113,8 @@ identical seeds and candidate budgets.
   instantiations, concrete generic struct definitions and their consumers.
   Missing output from an older driver is treated as no generic targets.
 - `traces.txt`: actual execution feedback for generated test IDs.
+- `evaluations.json`: versioned results from the instrumented batch, keyed by
+  the same candidate IDs as `test-cases.json`.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
 - `test-cases.json`: versioned typed programs derived from those candidates
@@ -130,6 +132,27 @@ identical seeds and candidate budgets.
   final copy, leaving ordinary Rust tests without runtime-helper calls.
 - Stage `.stdout`/`.stderr` logs and separate Cargo target directories. Failed or
   timed-out runs are retained with logs instead of being mistaken for success.
+
+### Per-candidate evaluation
+
+`evaluations.json` schema 1 lists the fixed branch goals and a result for each
+scheduled candidate. A branch goal is identified by its MIR `function_id`,
+`source_block`, and Boolean `outcome`. Each passing candidate in a validated
+batch records covered normal-flow blocks as `[function_id, block]` pairs and any
+measurable branch fitness: approach level, raw distance, precision, and
+normalized score. An absent goal measurement means unknown, not zero. Failed
+tests do not contribute coverage or fitness. Generic coverage and fitness are
+credited only when the program directly calls the catalog-selected target.
+
+The report also records instrumented-batch failures: compilation failure,
+timeout, execution error, or incomplete feedback. A case known to have started
+but not finished before a timeout is marked `timed_out`; cases without a
+confirmed result remain `unknown`, or `not_run` after a compiler rejection.
+An unsuccessful batch publishes no coverage or fitness and is not archived.
+Compiler diagnostic records appear in `execution.stdout`; see
+`execution.stderr` for Cargo and monitor messages. The report's `complete`
+status describes the instrumented batch, not the later archive replay.
+The search strategies do not yet use this feedback to select parents.
 
 The archive retains a passing test only if it adds a normal-flow block objective.
 Tests that panic are reported but not archived or counted as passing-test coverage.

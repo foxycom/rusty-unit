@@ -1,6 +1,7 @@
 //! Native batch search pipeline. No Java, database or rustc_private.
 
 mod crossover;
+mod evaluation;
 mod methods;
 mod mutation;
 mod seeding;
@@ -13,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
 use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
+use rusty_unit_core::mir_model::Analysis;
 use rusty_unit_core::test_case::{
     Field, Output, Signature, Signatures, Statement, StructDefinition, Structs, TestCase, ValueType,
 };
-use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -834,12 +835,13 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         true,
     )?;
     let trace = output.join("traces.txt");
-    let status = runner.execute(
+    let execution = runner.execute(
         "execution",
         &[
             "test",
             "--offline",
             "--lib",
+            "--message-format=json",
             "--",
             "rusty_tests::case_",
             "--format=json",
@@ -852,93 +854,30 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             ("RU_INSTRUMENT", "1".into()),
             ("RU_TRACE_FILE", trace.display().to_string()),
         ],
-    )?;
-    let results = test_results(&output.join("execution.stdout"))?;
-    if !results
-        .keys()
-        .copied()
-        .eq(candidates.iter().map(|case| case.id))
-        || (!status.success() && results.values().all(|ok| *ok))
-    {
-        return Err(
-            "compilation/execution failed or test feedback is incomplete; inspect execution logs"
-                .into(),
-        );
-    }
-    let diagnostics =
-        fs::read_to_string(output.join("execution.stderr")).map_err(|e| e.to_string())?;
-    if diagnostics.contains("rusty_monitor: cannot") {
-        return Err(
-            "runtime monitor reported incomplete feedback; inspect execution.stderr".into(),
-        );
-    }
-    let traces = fs::read_to_string(&trace).map_err(|e| format!("trace feedback missing: {e}"))?;
-    let feedback = parse_trace(&traces)?;
+    );
     let selected: BTreeSet<_> = functions
         .iter()
         .flat_map(Callable::expected_calls)
         .map(String::as_str)
         .collect();
-    let objectives: BTreeSet<_> = mir
-        .functions
-        .iter()
-        .filter(|f| selected.contains(f.name.as_str()))
-        .flat_map(|f| {
-            f.control_dependence
-                .reachable_blocks
-                .iter()
-                .map(move |block| (f.trace_id, *block))
-        })
-        .collect();
+    let evaluations = evaluation::evaluate(
+        &output,
+        &candidates,
+        &mir,
+        &selected,
+        &generic_trace_ids,
+        execution,
+    );
+    evaluations.write(&output)?;
+    if let Some(error) = evaluations.error {
+        return Err(error);
+    }
     let mut covered = BTreeSet::new();
     let mut archive = Vec::new();
-    for candidate in &candidates {
-        if !results[&candidate.id] {
-            continue;
-        }
-        let test = feedback
-            .get(&candidate.id)
-            .ok_or("passing test has no execution feedback")?;
-        for (id, visited) in &test.visited {
-            if let Some(model) = mir.functions.iter().find(|f| f.trace_id == *id) {
-                if visited.iter().any(|block| *block >= model.blocks.len()) {
-                    return Err("trace block identities do not match the analysis".into());
-                }
-            }
-        }
-        for name in candidate.expected_calls() {
-            let body = bodies[name.as_str()];
-            if !test
-                .visited
-                .get(&body.trace_id)
-                .is_some_and(|v| v.contains(&body.entry))
-            {
-                return Err(format!(
-                    "test {} did not enter instrumented function {name}",
-                    candidate.id
-                ));
-            }
-        }
-        let direct_generic_traces: BTreeSet<_> = candidate
-            .expected_calls()
-            .iter()
-            .map(|name| bodies[name.as_str()].trace_id)
-            .filter(|id| generic_trace_ids.contains(id))
-            .collect();
-        let visited: BTreeSet<_> = test
-            .visited
-            .iter()
-            .flat_map(|(id, blocks)| blocks.iter().map(move |block| (*id, *block)))
-            .filter(|goal| {
-                // Generic traces name the body, not the monomorphization. An
-                // unrelated test may enter that body with another type.
-                objectives.contains(goal)
-                    && (!generic_trace_ids.contains(&goal.0)
-                        || direct_generic_traces.contains(&goal.0))
-            })
-            .collect();
+    for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
+        let visited = &case.covered_blocks;
         if visited.iter().any(|goal| !covered.contains(goal)) {
-            covered.extend(visited);
+            covered.extend(visited.iter().copied());
             archive.push(candidate.clone());
         }
     }
@@ -958,7 +897,11 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         &["test", "--offline", "--lib", "--", "rusty_tests::case_"],
         &[],
     )?;
-    let passed = results.values().filter(|ok| **ok).count();
+    let passed = evaluations
+        .cases
+        .iter()
+        .filter(|case| case.outcome == evaluation::CaseOutcome::Passed)
+        .count();
     let summary = Summary {
         schema_version,
         algorithm: algorithm.name(),
@@ -967,9 +910,9 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         candidates,
         archive,
         passed,
-        failed: results.len() - passed,
+        failed: evaluations.cases.len() - passed,
         covered_blocks: covered.len(),
-        total_blocks: objectives.len(),
+        total_blocks: evaluations.total_blocks,
         skipped,
     };
     fs::write(
@@ -1077,36 +1020,23 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn test_results(path: &Path) -> Result<BTreeMap<u64, bool>> {
-    let mut results = BTreeMap::new();
-    for line in fs::read_to_string(path).map_err(|e| e.to_string())?.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if value["type"] != "test" {
-            continue;
-        }
-        let Some(name) = value["name"].as_str() else {
-            continue;
-        };
-        let Some(id) = name
-            .rsplit("::case_")
-            .next()
-            .and_then(|v| v.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        match value["event"].as_str() {
-            Some("ok") => {
-                results.insert(id, true);
-            }
-            Some("failed") => {
-                results.insert(id, false);
-            }
-            _ => {}
+enum StageError {
+    Io(String),
+    Timeout(String),
+}
+
+impl StageError {
+    fn message(self) -> String {
+        match self {
+            Self::Io(message) | Self::Timeout(message) => message,
         }
     }
-    Ok(results)
+}
+
+impl From<std::io::Error> for StageError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
 }
 
 struct Runner {
@@ -1118,7 +1048,11 @@ struct Runner {
 }
 impl Runner {
     fn run(&mut self, label: &str, args: &[&str], env: &[(&str, String)]) -> Result<()> {
-        if self.execute(label, args, env)?.success() {
+        if self
+            .execute(label, args, env)
+            .map_err(StageError::message)?
+            .success()
+        {
             Ok(())
         } else {
             Err(format!(
@@ -1132,7 +1066,7 @@ impl Runner {
         label: &str,
         args: &[&str],
         env: &[(&str, String)],
-    ) -> Result<ExitStatus> {
+    ) -> std::result::Result<ExitStatus, StageError> {
         self.stage += 1;
         let mut command = Command::new("cargo");
         command
@@ -1157,14 +1091,12 @@ impl Runner {
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
             .env_remove("RU_TRACE_FILE")
-            .stdout(Stdio::from(
-                File::create(self.output.join(format!("{label}.stdout")))
-                    .map_err(|e| e.to_string())?,
-            ))
-            .stderr(Stdio::from(
-                File::create(self.output.join(format!("{label}.stderr")))
-                    .map_err(|e| e.to_string())?,
-            ));
+            .stdout(Stdio::from(File::create(
+                self.output.join(format!("{label}.stdout")),
+            )?))
+            .stderr(Stdio::from(File::create(
+                self.output.join(format!("{label}.stderr")),
+            )?));
         for (key, value) in env {
             command.env(key, value);
         }
@@ -1174,11 +1106,13 @@ impl Runner {
             command.process_group(0);
         }
         #[cfg(not(unix))]
-        return Err("process-group timeouts currently require macOS or Linux".into());
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        return Err(StageError::Io(
+            "process-group timeouts currently require macOS or Linux".into(),
+        ));
+        let mut child = command.spawn()?;
         let started = Instant::now();
         loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = child.try_wait()? {
                 return Ok(status);
             }
             if started.elapsed() >= self.timeout {
@@ -1192,10 +1126,10 @@ impl Runner {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
+                return Err(StageError::Timeout(format!(
                     "{label} exceeded its process timeout; run retained at {}",
                     self.output.display()
-                ));
+                )));
             }
             std::thread::sleep(Duration::from_millis(20));
         }

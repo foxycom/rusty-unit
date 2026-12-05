@@ -1,0 +1,345 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::process::ExitStatus;
+
+use rusty_unit_core::feedback::{BranchGoal, Fitness, TestFeedback, branch_fitness, parse_trace};
+use rusty_unit_core::mir_model::{Analysis, Function};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{Candidate, Result, StageError};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CaseOutcome {
+    Passed,
+    Failed,
+    TimedOut,
+    NotRun,
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchStatus {
+    Complete,
+    CompilationFailed,
+    TimedOut,
+    ExecutionFailed,
+    IncompleteFeedback,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Goal {
+    function_id: u64,
+    source_block: usize,
+    outcome: bool,
+}
+
+#[derive(Serialize)]
+struct BranchEvaluation {
+    #[serde(flatten)]
+    goal: Goal,
+    #[serde(flatten)]
+    fitness: Fitness,
+}
+
+#[derive(Serialize)]
+pub(super) struct CaseEvaluation {
+    id: u64,
+    pub(super) outcome: CaseOutcome,
+    pub(super) covered_blocks: Vec<(u64, usize)>,
+    branch_fitness: Vec<BranchEvaluation>,
+}
+
+#[derive(Serialize)]
+pub(super) struct BatchEvaluation {
+    schema_version: u32,
+    status: BatchStatus,
+    pub(super) error: Option<String>,
+    pub(super) total_blocks: usize,
+    branch_goals: Vec<Goal>,
+    pub(super) cases: Vec<CaseEvaluation>,
+}
+
+impl BatchEvaluation {
+    pub(super) fn write(&self, output: &Path) -> Result<()> {
+        let file = File::create(output.join("evaluations.json")).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, self).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
+    }
+
+    fn fail(&mut self, status: BatchStatus, error: impl Into<String>) {
+        self.status = status;
+        self.error = Some(error.into());
+    }
+}
+
+#[derive(Default)]
+struct Events {
+    started: BTreeSet<u64>,
+    finished: BTreeMap<u64, CaseOutcome>,
+    compiler_error: bool,
+    duplicate_result: bool,
+}
+
+impl Events {
+    fn parse(log: &str) -> Self {
+        let mut events = Self::default();
+        for line in log.lines() {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if value["reason"] == "compiler-message" && value["message"]["level"] == "error" {
+                events.compiler_error = true;
+            }
+            if value["type"] != "test" {
+                continue;
+            }
+            let Some(id) = value["name"]
+                .as_str()
+                .and_then(|name| name.rsplit_once("rusty_tests::case_"))
+                .filter(|(prefix, _)| prefix.is_empty() || prefix.ends_with("::"))
+                .and_then(|(_, id)| id.parse().ok())
+            else {
+                continue;
+            };
+            let outcome = match value["event"].as_str() {
+                Some("started") => {
+                    events.started.insert(id);
+                    continue;
+                }
+                Some("ok") => CaseOutcome::Passed,
+                Some("failed") => CaseOutcome::Failed,
+                _ => continue,
+            };
+            if events.finished.insert(id, outcome).is_some() {
+                events.finished.insert(id, CaseOutcome::Unknown);
+                events.duplicate_result = true;
+            }
+        }
+        events
+    }
+}
+
+struct Objectives<'a> {
+    by_id: BTreeMap<u64, &'a Function>,
+    by_name: BTreeMap<&'a str, &'a Function>,
+    blocks: BTreeSet<(u64, usize)>,
+    goals: BTreeMap<u64, Vec<Goal>>,
+    generic_ids: &'a BTreeSet<u64>,
+}
+
+impl<'a> Objectives<'a> {
+    fn new(mir: &'a Analysis, selected: &BTreeSet<&str>, generic_ids: &'a BTreeSet<u64>) -> Self {
+        let mut blocks = BTreeSet::new();
+        let mut goals = BTreeMap::new();
+        for function in mir
+            .functions
+            .iter()
+            .filter(|f| selected.contains(f.name.as_str()))
+        {
+            let id = function.trace_id;
+            let reachable = &function.control_dependence.reachable_blocks;
+            blocks.extend(reachable.iter().map(|&block| (id, block)));
+            let local = function
+                .branches
+                .iter()
+                .filter(|branch| blocks.contains(&(id, branch.block)))
+                .flat_map(|branch| {
+                    [false, true].map(|outcome| Goal {
+                        function_id: id,
+                        source_block: branch.block,
+                        outcome,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !local.is_empty() {
+                goals.insert(id, local);
+            }
+        }
+        Self {
+            by_id: mir.functions.iter().map(|f| (f.trace_id, f)).collect(),
+            by_name: mir.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
+            blocks,
+            goals,
+            generic_ids,
+        }
+    }
+
+    fn measure(
+        &self,
+        candidate: &Candidate,
+        test: &TestFeedback,
+        case: &mut CaseEvaluation,
+    ) -> Result<()> {
+        let mut direct_generic_ids = BTreeSet::new();
+        for name in candidate.expected_calls() {
+            let body = self
+                .by_name
+                .get(name.as_str())
+                .ok_or("missing callable in analysis")?;
+            if !test
+                .visited
+                .get(&body.trace_id)
+                .is_some_and(|visited| visited.contains(&body.entry))
+            {
+                return Err(format!(
+                    "test {} did not enter instrumented function {name}",
+                    candidate.id
+                ));
+            }
+            if self.generic_ids.contains(&body.trace_id) {
+                direct_generic_ids.insert(body.trace_id);
+            }
+        }
+        for (&id, visited) in &test.visited {
+            let Some(body) = self.by_id.get(&id) else {
+                continue;
+            };
+            if visited.iter().any(|block| *block >= body.blocks.len()) {
+                return Err("trace block identities do not match the analysis".into());
+            }
+            // A trace identifies a generic definition, not an instantiation.
+            if self.generic_ids.contains(&id) && !direct_generic_ids.contains(&id) {
+                continue;
+            }
+            case.covered_blocks.extend(
+                visited
+                    .iter()
+                    .map(|&block| (id, block))
+                    .filter(|goal| self.blocks.contains(goal)),
+            );
+            for &goal in self.goals.get(&id).into_iter().flatten() {
+                let branch = BranchGoal {
+                    source: goal.source_block,
+                    outcome: goal.outcome,
+                };
+                if let Some(fitness) = branch_fitness(body, branch, test) {
+                    case.branch_fitness.push(BranchEvaluation { goal, fitness });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn evaluate(
+    output: &Path,
+    candidates: &[Candidate],
+    mir: &Analysis,
+    selected: &BTreeSet<&str>,
+    generic_ids: &BTreeSet<u64>,
+    execution: std::result::Result<ExitStatus, StageError>,
+) -> BatchEvaluation {
+    let objectives = Objectives::new(mir, selected, generic_ids);
+    let log = fs::read_to_string(output.join("execution.stdout"));
+    let events = log
+        .as_ref()
+        .map_or_else(|_| Events::default(), |log| Events::parse(log));
+    let has_failed_tests = events
+        .finished
+        .values()
+        .any(|outcome| *outcome == CaseOutcome::Failed);
+    let mut report = BatchEvaluation {
+        schema_version: 1,
+        status: BatchStatus::Complete,
+        error: None,
+        total_blocks: objectives.blocks.len(),
+        branch_goals: objectives.goals.values().flatten().copied().collect(),
+        cases: candidates
+            .iter()
+            .map(|candidate| CaseEvaluation {
+                id: candidate.id,
+                outcome: events
+                    .finished
+                    .get(&candidate.id)
+                    .copied()
+                    .unwrap_or(CaseOutcome::Unknown),
+                covered_blocks: Vec::new(),
+                branch_fitness: Vec::new(),
+            })
+            .collect(),
+    };
+    match execution {
+        Err(StageError::Timeout(error)) => {
+            for case in &mut report.cases {
+                if events.started.contains(&case.id) && !events.finished.contains_key(&case.id) {
+                    case.outcome = CaseOutcome::TimedOut;
+                }
+            }
+            report.fail(BatchStatus::TimedOut, error);
+        }
+        Err(StageError::Io(error)) => report.fail(BatchStatus::ExecutionFailed, error),
+        Ok(status)
+            if !status.success()
+                && events.compiler_error
+                && events.started.is_empty()
+                && events.finished.is_empty() =>
+        {
+            for case in &mut report.cases {
+                case.outcome = CaseOutcome::NotRun;
+            }
+            report.fail(
+                BatchStatus::CompilationFailed,
+                "instrumented test compilation failed; inspect execution.stdout and execution.stderr",
+            );
+        }
+        Ok(status)
+            if events.duplicate_result
+                || !events
+                    .finished
+                    .keys()
+                    .copied()
+                    .eq(candidates.iter().map(|case| case.id))
+                || status.success() == has_failed_tests =>
+        {
+            report.fail(
+                BatchStatus::IncompleteFeedback,
+                "execution failed or test feedback is incomplete; inspect execution logs",
+            );
+        }
+        Ok(_) => {
+            if let Err(error) = collect_feedback(output, candidates, &objectives, &mut report.cases)
+            {
+                // Partial or inconsistent traces must not become selection data.
+                for case in &mut report.cases {
+                    case.covered_blocks.clear();
+                    case.branch_fitness.clear();
+                }
+                report.fail(BatchStatus::IncompleteFeedback, error);
+            }
+        }
+    }
+    report
+}
+
+fn collect_feedback(
+    output: &Path,
+    candidates: &[Candidate],
+    objectives: &Objectives<'_>,
+    cases: &mut [CaseEvaluation],
+) -> Result<()> {
+    let diagnostics =
+        fs::read_to_string(output.join("execution.stderr")).map_err(|e| e.to_string())?;
+    if diagnostics.contains("rusty_monitor: cannot") {
+        return Err(
+            "runtime monitor reported incomplete feedback; inspect execution.stderr".into(),
+        );
+    }
+    let trace = fs::read_to_string(output.join("traces.txt"))
+        .map_err(|e| format!("trace feedback missing: {e}"))?;
+    let feedback = parse_trace(&trace)?;
+    for (candidate, case) in candidates.iter().zip(cases) {
+        if case.outcome == CaseOutcome::Passed {
+            let test = feedback
+                .get(&case.id)
+                .ok_or("passing test has no execution feedback")?;
+            objectives.measure(candidate, test, case)?;
+        }
+    }
+    Ok(())
+}

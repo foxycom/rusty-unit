@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "search/crossover.rs"]
 mod crossover;
+#[path = "search/evaluation.rs"]
+mod evaluation;
 #[path = "search/mutation.rs"]
 mod mutation;
 #[path = "search/seeding.rs"]
@@ -223,6 +225,19 @@ fn real_search_is_reproducible_preserves_sources_and_rejects_panicking_tests() {
     );
     assert!(!fixture.0.join("input/target").exists());
     assert!(fixture.0.join("first/summary.json").is_file());
+    let report = evaluation::read_report(&fixture.0.join("first"));
+    let cases = report["cases"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .filter(|case| case["outcome"] == "failed")
+            .count(),
+        first.failed
+    );
+    for failed in cases.iter().filter(|case| case["outcome"] == "failed") {
+        assert_eq!(failed["covered_blocks"], serde_json::json!([]));
+        assert_eq!(failed["branch_fitness"], serde_json::json!([]));
+    }
     let ir: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.0.join("first/test-cases.json")).unwrap())
             .unwrap();
@@ -261,6 +276,20 @@ fn timeout_stops_the_generated_test_process_group() {
     let error = search(config).err().unwrap();
     assert!(error.contains("timeout"), "{error}");
     assert!(started.elapsed().as_secs() < 15);
+    let result = fixture.0.join("slow");
+    let report = evaluation::read_report(&result);
+    assert_eq!(report["status"], "timed_out");
+    let log = fs::read_to_string(result.join("execution.stdout")).unwrap();
+    let case_started = log.lines().any(|line| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|event| event["type"] == "test" && event["event"] == "started")
+    });
+    assert_eq!(
+        report["cases"][0]["outcome"],
+        if case_started { "timed_out" } else { "unknown" }
+    );
+    assert_eq!(report["cases"][0]["branch_fitness"], serde_json::json!([]));
+    assert!(!result.join("summary.json").exists());
 }
 
 #[test]

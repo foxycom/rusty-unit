@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Serialize;
+
 use crate::distance::Distances;
 use crate::mir_model::{Branch, Function};
 
@@ -78,7 +80,7 @@ pub struct BranchGoal {
     pub outcome: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Fitness {
     pub approach_level: usize,
     pub branch_distance: u64,

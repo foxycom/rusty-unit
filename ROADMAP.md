@@ -58,9 +58,9 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: bounded, validated crossover (5d).
-The obsolete metrics tools have been retired. Resume with per-candidate
-evaluation feedback and fixed-target selection/non-dominated sorting.
+Last completed slice: per-candidate execution feedback (first part of 5e).
+The obsolete metrics tools have been retired. Resume with fixed-target
+selection and non-dominated sorting.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
@@ -234,11 +234,15 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   At seed 42 and 24 candidates, `make crossover-example` covers 8/8
   normal-flow blocks versus 7/8 with constant seeding alone; the additional
   block requires two distinct calls in one test.
+- **5e — In progress: per-candidate evaluation implemented; fixed-target
+  selection next.** `evaluations.json` schema 1 records measured block
+  coverage and available branch fitness separately from test outcomes. Missing
+  fitness is not zero. Failed or incomplete batches retain statuses and logs
+  without publishing fitness. Existing batch search policies remain unchanged.
 
-Continue with per-candidate evaluation feedback and fixed-target selection and
-non-dominated sorting. Then add dynamic target activation and DynaMOSA's
-archive/selection logic. Keep comparisons against seeded random search under
-identical candidate budgets.
+Continue with fixed-target selection and non-dominated sorting. Then add dynamic
+target activation and DynaMOSA's archive/selection logic. Keep comparisons against
+seeded random search under identical candidate budgets.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
 reference operator cases captured from Java before retiring those components.
 
@@ -302,6 +306,8 @@ references, not an alternate supported application.
   validation.
 - `crates/engine/tests/search/crossover.rs`: equal budgets, deterministic
   two-parent lineage and fallback, actual call order, and replay of an archived child.
+- `crates/engine/tests/search/evaluation.rs`: actual nested-branch fitness,
+  unknown goals, compiler rejection and incomplete execution reports.
 - `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
   removal of dependent statements, and crossover with closed scopes and dependencies.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
