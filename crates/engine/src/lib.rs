@@ -35,6 +35,7 @@ pub enum Algorithm {
     #[default]
     RandomSearch,
     ConstantSeeding,
+    CallableSeeding,
     ScalarMutation,
     StructuralMutation,
 }
@@ -44,6 +45,7 @@ impl Algorithm {
         match self {
             Self::RandomSearch => "random-search",
             Self::ConstantSeeding => "constant-seeding",
+            Self::CallableSeeding => "callable-seeding",
             Self::ScalarMutation => "scalar-mutation",
             Self::StructuralMutation => "structural-mutation",
         }
@@ -57,10 +59,11 @@ impl std::str::FromStr for Algorithm {
         match name {
             "random-search" => Ok(Self::RandomSearch),
             "constant-seeding" => Ok(Self::ConstantSeeding),
+            "callable-seeding" => Ok(Self::CallableSeeding),
             "scalar-mutation" => Ok(Self::ScalarMutation),
             "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search, constant-seeding, scalar-mutation or structural-mutation"
+                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -147,6 +150,14 @@ impl Random {
             [i32::MIN, -1, 0, 1, i32::MAX][((value >> 1) % 5) as usize]
         } else {
             (value >> 32) as i32
+        }
+    }
+
+    fn scalar(&mut self, ty: &ValueType) -> i32 {
+        if *ty == ValueType::Bool {
+            (self.next() & 1) as i32
+        } else {
+            self.i32()
         }
     }
 }
@@ -608,8 +619,28 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     } else {
         Vec::new()
     };
+    let callable_seeds: Vec<_> = if algorithm == Algorithm::CallableSeeding {
+        functions
+            .iter()
+            .map(|target| {
+                signatures.get(&target.name).and_then(|signature| {
+                    seeding::CallableSeed::plan(signature, &structs, &methods)
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Factory input draws must not shift the baseline's random stream.
+    let mut factory_random = Random::new(config.seed ^ 0xD5F9_367C_A5E1_410B);
     for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
         let id = index as u64 + 1;
+        let target_index = index % functions.len();
+        let visit = index / functions.len();
+        let callable_seed = callable_seeds
+            .get(target_index)
+            .and_then(Option::as_ref)
+            .filter(|_| visit % 2 == 0);
         let type_argument = generics.get(&target.name).map(|entry| entry.type_argument);
         let parent_index = if matches!(
             algorithm,
@@ -657,21 +688,21 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 (program, arguments, parent_id)
             }
         } else {
-            let mut arguments: Vec<_> = target
-                .layout
-                .iter()
-                .map(|ty| {
-                    if *ty == ValueType::Bool {
-                        (random.next() & 1) as i32
-                    } else {
-                        random.i32()
-                    }
-                })
-                .collect();
-            if let Some(seeds) = seeds.get(index % functions.len()) {
-                seeds.apply(index / functions.len(), &mut arguments);
+            let mut arguments: Vec<_> = target.layout.iter().map(|ty| random.scalar(ty)).collect();
+            if let Some(seeds) = seeds.get(target_index) {
+                seeds.apply(visit, &mut arguments);
             }
-            let program = if type_argument.is_some() {
+            let program = if let Some(seed) = callable_seed {
+                seed.apply(&mut arguments, &mut factory_random);
+                TestCase::from_factory_inputs(
+                    &target.name,
+                    &arguments,
+                    &signatures,
+                    &structs,
+                    &methods,
+                    seed.factory,
+                )?
+            } else if type_argument.is_some() {
                 TestCase::from_generic_inputs(&target.name, &arguments, &generics)?
             } else if target.method_chain.is_empty() {
                 TestCase::from_inputs(&target.name, &arguments, &signatures, &structs)?
@@ -687,17 +718,18 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             id,
             program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
-        let call_sequence =
-            if algorithm == Algorithm::StructuralMutation && !target.method_chain.is_empty() {
-                program
-                    .statements
-                    .iter()
-                    .filter_map(Statement::call_path)
-                    .map(std::borrow::Cow::into_owned)
-                    .collect()
-            } else {
-                target.method_chain.clone()
-            };
+        let call_sequence = if callable_seed.is_some()
+            || (algorithm == Algorithm::StructuralMutation && !target.method_chain.is_empty())
+        {
+            program
+                .statements
+                .iter()
+                .filter_map(Statement::call_path)
+                .map(std::borrow::Cow::into_owned)
+                .collect()
+        } else {
+            target.method_chain.clone()
+        };
         programs.push(SavedProgram { id, program });
         candidates.push(Candidate {
             id,

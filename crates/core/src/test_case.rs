@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::associated::{MethodSignatures, ReceiverMode};
+use crate::associated::{MethodSignature, MethodSignatures, ReceiverMode};
 use crate::generic::{GenericSignatures, GenericStructType, ScalarArgument};
 
 mod edit;
@@ -151,6 +151,12 @@ pub struct TestCase {
     pub statements: Vec<Statement>,
 }
 
+#[derive(Clone, Copy)]
+pub struct FactoryInput<'a> {
+    pub parameter: usize,
+    pub path: &'a str,
+}
+
 impl TestCase {
     /// Scalar slots follow parameter order, then field declaration order.
     pub fn from_inputs(
@@ -161,7 +167,7 @@ impl TestCase {
     ) -> Result<Self, String> {
         let signature = signatures.get(function).ok_or("unknown function")?;
         let (mut statements, arguments) =
-            Self::lower_inputs(&signature.parameters, inputs, structs)?;
+            Self::lower_inputs(&signature.parameters, inputs, structs, None)?;
         statements.push(Statement::Call {
             function: function.into(),
             arguments,
@@ -180,6 +186,48 @@ impl TestCase {
         Ok(program)
     }
 
+    /// Replace one struct argument's field slots with the scalar inputs of a
+    /// static factory, then pass the bound result to the original callable.
+    pub fn from_factory_inputs(
+        function: &str,
+        inputs: &[i32],
+        signatures: &Signatures,
+        structs: &Structs,
+        methods: &MethodSignatures,
+        factory: FactoryInput<'_>,
+    ) -> Result<Self, String> {
+        let signature = signatures.get(function).ok_or("unknown function")?;
+        let method = methods.get(factory.path).ok_or("unknown factory")?;
+        if !signature
+            .parameters
+            .get(factory.parameter)
+            .is_some_and(|ty| method.constructs(ty))
+        {
+            return Err("factory does not construct the selected argument type".into());
+        }
+        let (mut statements, arguments) = Self::lower_inputs(
+            &signature.parameters,
+            inputs,
+            structs,
+            Some((factory, method)),
+        )?;
+        statements.push(Statement::Call {
+            function: function.into(),
+            arguments,
+            result: None,
+        });
+        let mut schema_version = if method.generic_owner.is_some() { 7 } else { 3 };
+        for ty in &signature.parameters {
+            schema_version = schema_version.max(ty.construction_version());
+        }
+        let program = Self {
+            schema_version,
+            statements,
+        };
+        program.validate_with_methods(signatures, structs, methods)?;
+        Ok(program)
+    }
+
     pub fn from_generic_inputs(
         function: &str,
         inputs: &[i32],
@@ -188,7 +236,7 @@ impl TestCase {
         let target = generics.get(function).ok_or("unknown generic function")?;
         let structs = Structs::new();
         let (mut statements, arguments) =
-            Self::lower_inputs(&target.signature.parameters, inputs, &structs)?;
+            Self::lower_inputs(&target.signature.parameters, inputs, &structs, None)?;
         statements.push(Statement::GenericCall {
             function: function.into(),
             type_argument: target.type_argument,
@@ -212,6 +260,7 @@ impl TestCase {
         parameters: &[ValueType],
         inputs: &[i32],
         structs: &Structs,
+        factory: Option<(FactoryInput<'_>, &MethodSignature)>,
     ) -> Result<(Vec<Statement>, Vec<ValueId>), String> {
         if inputs.len() > 10000 {
             return Err("test case has too many inputs".into());
@@ -243,8 +292,17 @@ impl TestCase {
             statements.push(Statement::Literal { result: id, value });
             Ok(id)
         }
-        for parameter in parameters {
-            if let Some(name) = parameter.owned_struct_key() {
+        for (index, parameter) in parameters.iter().enumerate() {
+            if let Some((factory, method)) = factory.filter(|(seed, _)| seed.parameter == index) {
+                let parameters = &method.signature.parameters;
+                let mut factory_arguments = Vec::with_capacity(parameters.len());
+                for ty in parameters {
+                    factory_arguments.push(emit(ty, inputs, &mut position, &mut statements)?);
+                }
+                let result = ValueId(statements.len() as u32);
+                statements.push(method.call(factory.path, None, factory_arguments, Some(result)));
+                arguments.push(result);
+            } else if let Some(name) = parameter.owned_struct_key() {
                 let definition = structs.get(name.as_ref()).ok_or("unknown struct")?;
                 let mut fields = Vec::new();
                 for field in &definition.fields {

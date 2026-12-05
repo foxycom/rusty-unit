@@ -74,27 +74,7 @@ pub fn program(
             1 if uses_references => Some(donor),
             _ => None,
         };
-        let call = |arguments| {
-            if let Some(owner) = &method.generic_owner {
-                let name = function
-                    .rsplit_once("::")
-                    .map_or(function.as_str(), |(_, name)| name);
-                Statement::GenericAssociatedCall {
-                    owner: owner.clone(),
-                    function: name.into(),
-                    receiver,
-                    arguments,
-                    result,
-                }
-            } else {
-                Statement::AssociatedCall {
-                    function: function.clone(),
-                    receiver,
-                    arguments,
-                    result,
-                }
-            }
-        };
+        let call = |arguments| method.call(function, receiver, arguments, result);
         if let Some(mutable) = reference_mode(methods, function) {
             statements.push(Statement::BeginScope);
             let loan = borrow(&mut statements, donor, mutable);

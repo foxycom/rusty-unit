@@ -33,7 +33,7 @@ output directory. No original source files are modified.
 
 Additional targets: `make test-core`, `make analyze-example`, `make feedback-example`,
 `make distance-example`, and `make mutation-example`. Use `make seeding-example`
-to compare constant seeding against the random baseline.
+or `make callable-seeding-example` to compare the seeding modes against random search.
 VS Code loads the root workspace; matching tasks are in
 `.vscode/tasks.json`.
 
@@ -45,8 +45,8 @@ for supported by-value consumers and inherent method sequences. Try
 `make struct-example`, `make method-example`, `make borrow-example`,
 `make generic-example`, `make generic-struct-example`, or
 `make generic-method-example` for a generic impl with an associated return type.
-Random search remains the default. The opt-in constant seeding, scalar mutation
-and structural mutation modes are not coverage-guided or DynaMOSA.
+Random search remains the default. The opt-in seeding and mutation modes are not
+coverage-guided or DynaMOSA.
 Generated tests do not infer assertions. The engine saves the validated typed
 programs in `test-cases.json`. References are limited to scoped loans and
 reborrows of supported structs. Reference returns and arbitrary method chains

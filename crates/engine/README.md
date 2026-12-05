@@ -66,6 +66,25 @@ budget as random candidates and use the same validation, execution, and archive
 replay. Test-case IR and summary schemas are unchanged. Run `make seeding-example`
 to compare both modes on a rare equality branch with the same seed and budget.
 
+### Callable seeding
+
+`--algorithm callable-seeding` alternates between baseline sampling and calling a
+public static factory before a supported free-function target. It replaces only
+the first eligible by-value struct argument. The factory must take only
+`i32`/`bool` inputs (or none) and return exactly the required struct type,
+including any concrete type argument. Factories are chosen in sorted path order
+from the driver's existing inherent-call catalog. Without a match, the engine
+uses the original field-literal construction; it does not recurse into factory
+arguments, add support for private fields, or change existing method plans.
+
+Seeded candidates record the actual factory-to-consumer call order and their
+scalar slots in that program, with factory inputs replacing the original field
+slots. Both calls must appear in real execution feedback, but factory-only
+blocks are not added to the baseline coverage objectives. These programs reuse
+the existing associated-call IR (version 3, or 7 for concrete generic owners).
+Use `make callable-seeding-example` for an equal-budget comparison against
+random search and constant seeding.
+
 ## Run directory
 
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy. The opt-in

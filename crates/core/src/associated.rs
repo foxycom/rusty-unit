@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::generic::GenericStructType;
-use crate::test_case::{Signature, ValueType};
+use crate::test_case::{Output, Signature, Statement, ValueId, ValueType};
 
 pub const SCHEMA_VERSION: u32 = 3;
 
@@ -27,6 +27,42 @@ pub struct MethodSignature {
 }
 
 impl MethodSignature {
+    pub fn constructs(&self, ty: &ValueType) -> bool {
+        self.receiver == ReceiverMode::Static
+            && ty.owned_struct_key().as_deref() == Some(self.owner.as_str())
+            && matches!(&self.signature.output, Output::Value(output) if output == ty)
+            && self
+                .signature
+                .parameters
+                .iter()
+                .all(|ty| matches!(ty, ValueType::I32 | ValueType::Bool))
+    }
+
+    pub fn call(
+        &self,
+        path: &str,
+        receiver: Option<ValueId>,
+        arguments: Vec<ValueId>,
+        result: Option<ValueId>,
+    ) -> Statement {
+        if let Some(owner) = &self.generic_owner {
+            Statement::GenericAssociatedCall {
+                owner: owner.clone(),
+                function: path.rsplit_once("::").map_or(path, |(_, name)| name).into(),
+                receiver,
+                arguments,
+                result,
+            }
+        } else {
+            Statement::AssociatedCall {
+                function: path.into(),
+                receiver,
+                arguments,
+                result,
+            }
+        }
+    }
+
     pub fn has_reference_parameters(&self) -> bool {
         self.signature
             .parameters

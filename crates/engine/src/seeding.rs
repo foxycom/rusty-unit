@@ -1,6 +1,50 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 
-use rusty_unit_core::test_case::ValueType;
+use rusty_unit_core::associated::MethodSignatures;
+use rusty_unit_core::test_case::{FactoryInput, Signature, Structs, ValueType};
+
+use crate::{Random, scalar_layout};
+
+pub(super) struct CallableSeed<'a> {
+    pub(super) factory: FactoryInput<'a>,
+    field_slots: Range<usize>,
+    factory_inputs: &'a [ValueType],
+}
+
+impl<'a> CallableSeed<'a> {
+    pub(super) fn plan(
+        signature: &Signature,
+        structs: &Structs,
+        methods: &'a MethodSignatures,
+    ) -> Option<Self> {
+        let (parameter, key, path, method) =
+            signature
+                .parameters
+                .iter()
+                .enumerate()
+                .find_map(|(index, ty)| {
+                    let key = ty.owned_struct_key()?;
+                    let (path, method) =
+                        methods.iter().find(|(_, method)| method.constructs(ty))?;
+                    Some((index, key, path, method))
+                })?;
+        let start = scalar_layout(&signature.parameters[..parameter], structs)?.len();
+        let end = start + structs.get(key.as_ref())?.fields.len();
+        Some(Self {
+            factory: FactoryInput { parameter, path },
+            field_slots: start..end,
+            factory_inputs: &method.signature.parameters,
+        })
+    }
+
+    pub(super) fn apply(&self, arguments: &mut Vec<i32>, random: &mut Random) {
+        arguments.splice(
+            self.field_slots.clone(),
+            self.factory_inputs.iter().map(|ty| random.scalar(ty)),
+        );
+    }
+}
 
 pub(super) struct ConstantSeeds {
     slots: Vec<usize>,

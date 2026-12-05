@@ -58,14 +58,14 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed slice: compiler-backed constant seeding (first part of 5c).
-The obsolete metrics tools have been retired. Resume with constructor/callable
-seeding (remaining part of 5c). The primitive demo still
+Last completed milestone: bounded constant and constructor/callable seeding (5c).
+The obsolete metrics tools have been retired. Resume with validated crossover.
+The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Use `make seeding-example` for the latest slice,
-alongside the mutation, method, borrow and generic demos.
+test count for future milestones. Use `make seeding-example` and
+`make callable-seeding-example` alongside the mutation, method, borrow and generic demos.
 
 For every implementation slice:
 
@@ -215,15 +215,17 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   of its result. Keep scope delimiters and the primary target, validate the
   edited IR, and bound growth to 256 statements. Compare with both existing
   modes using `make mutation-example`.
-- **5c — In progress: constant seeding implemented; constructor/callable seeding
-  next.** The opt-in batch policy tries compiler-resolved `i32` comparison
+- **5c — Implemented: bounded constant and constructor/callable seeding.**
+  The opt-in constant policy tries compiler-resolved `i32` comparison
   constants and representable neighbors in existing typed input slots. At seed
   42 and 12 candidates, `make seeding-example` covers 6/6 normal-flow blocks
-  versus 5/6 for random search on the rare-equality fixture. Next, propose useful
-  start programs with typed constructors/calls and compare under the same budgets.
+  versus 5/6 for random search on the rare-equality fixture. The opt-in callable
+  policy can bind one static factory result and move it into a matching
+  by-value consumer, including an exact concrete generic type.
+  `make callable-seeding-example` covers 9/9 normal-flow blocks with either
+  seeding policy versus 7/9 with random search at the same seed and budget.
 
-Continue with constructor/callable seeding and type-safe crossover, validating
-every edited program. Compare against seeded
+Continue with type-safe crossover, validating every edited program. Compare against seeded
 random search under identical candidate budgets. Only then add dynamic target
 selection, non-dominated sorting and DynaMOSA's archive/selection logic.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
@@ -284,7 +286,9 @@ references, not an alternate supported application.
 - `crates/engine/tests/search/mutation.rs`: equal budgets, deterministic
   lineage, exact literal changes, structural edits, and archive replay.
 - `crates/engine/tests/search/seeding.rs`: versioned constant export, a
-  reproducible equal-budget comparison, unchanged unseeded draws, and archive replay.
+  reproducible equal-budget comparison, unchanged unseeded draws, and archive
+  replay. Factory tests check actual call order, exact concrete types, and move
+  validation.
 - `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
   removal of dependent statements, and preserved scope delimiters.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
