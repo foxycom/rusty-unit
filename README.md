@@ -36,10 +36,11 @@ Additional targets: `make test-core`, `make analyze-example`, `make feedback-exa
 `.vscode/tasks.json`.
 
 The first engine supports dependency-free standalone libraries and crate-root free
-functions with i32 parameters. It is a bounded random-search baseline, not DynaMOSA.
+functions with i32 or supported public struct parameters. It is a bounded random-search baseline, not DynaMOSA.
 Generated tests do not infer assertions.
-The engine now lowers calls through a validated scalar test-case IR and saves the
-derived programs in `test-cases.json`; multi-statement/struct search is future work.
+The engine lowers calls and struct construction through a validated typed test-case
+IR and saves the derived programs in `test-cases.json`. Try `make struct-example`.
+Methods, references and general multi-statement search remain future work.
 See the [engine guide](crates/engine/README.md) for limits, logs, replay, timeouts
 and output details.
 

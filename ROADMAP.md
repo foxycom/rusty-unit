@@ -22,7 +22,7 @@ Target architecture:
   process and retain versioned interchange data for reproducibility/debugging.
 
 The engine now has a restricted batch random-search baseline for crate-root free
-functions with i32 parameters. It is not a DynaMOSA implementation or a complete
+functions with i32 or supported public struct parameters. It is not a DynaMOSA implementation or a complete
 replacement for the old generator's typed test-case model.
 
 ## Compiler pipeline
@@ -45,7 +45,7 @@ replacement for the old generator's typed test-case model.
 - [x] Rust CLI and execution layer for crate-root free functions with i32 parameters.
 - [x] Seeded, sample-budget-limited batch random search with a coverage archive and saved tests.
 - [x] Typed test-case IR v1: scalar literals, value IDs, signatures, calls, result binding, validation and engine lowering.
-- [ ] Named struct construction and one-time by-value use in the typed IR and engine.
+- [x] Named struct construction and one-time by-value use in the typed IR and engine (public root structs, i32/bool fields).
 - [ ] Associated functions and methods with explicit receiver metadata.
 - [ ] Shared/mutable references, moves, scopes and ownership-aware generation.
 - [ ] Generic instantiation and trait-bound handling.
@@ -53,7 +53,7 @@ replacement for the old generator's typed test-case model.
 
 ## Next milestones and acceptance criteria
 
-### 1. Named structs — next implementation step
+### 1. Named structs — implemented bounded milestone
 
 Extend the signature catalog and IR with local non-generic named structs and
 field initialization. Start with crate-root structs whose fields are public;
@@ -62,8 +62,9 @@ Generate a Point from scalar fields, pass it once by value to a free function,
 execute/instrument the generated test, and retain it when it adds coverage.
 Validate field names/types and reject use after consuming a non-Copy value.
 Keep the current primitive search and serialization regression tests passing.
+Verified by field/move validation and a real instrumented search. Try `make struct-example`.
 
-### 2. Associated functions and methods
+### 2. Associated functions and methods — next implementation step
 
 Export inherent impl items from HIR and distinguish static calls, by-value self,
 `&self`, and `&mut self`. Acceptance: construct via `Point::new`, invoke a read
@@ -98,9 +99,9 @@ reference operator cases captured from Java before retiring those components.
 
 Integer match-arm distances and richer CFG fitness remain independent compiler
 tasks. Automatic assertion/oracle inference is not part of the current milestones.
-The engine still generates single calls with i32 inputs: IR support for bool
-literals and scalar result chains is a foundation, not a claim that the search
-already synthesizes arbitrary multi-statement programs. The derived
+The engine constructs supported structs and then makes a single SUT call;
+it does not yet synthesize arbitrary method/borrow chains. IR support for scalar
+result chains remains a foundation rather than a general search policy. The derived
 `test-cases.json` is versioned separately from existing HIR/MIR/summary formats.
 
 Java and old compiler references are isolated under `legacy/`, never loaded by

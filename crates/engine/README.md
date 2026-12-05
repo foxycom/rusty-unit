@@ -26,16 +26,19 @@ source crate; neither existing runs nor original source files are overwritten.
 
 The first engine supports a single standalone, dependency-free library without
 Cargo features, build scripts, symlinks or special files. It generates calls to
-crate-root free functions with zero or more `i32` arguments. Nested functions,
-other parameter types and statically detected nonterminating regions are skipped.
+crate-root free functions with `i32` or supported named struct arguments. Structs
+must be non-generic, crate-root declarations with public i32/bool fields in the
+library source file. Each is freshly constructed and passed once by value.
+Nested functions, other parameter types and statically detected nonterminating regions are skipped.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
-Methods, ownership-aware multi-statement tests, mutation and DynaMOSA remain future
+Methods, references, nested structs, general ownership-aware sequences, mutation and DynaMOSA remain future
 milestones, not hidden behind this random-search command.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
-from either full-range `i32` values or the pool MIN/-1/0/1/MAX. This is a bounded,
-batch random-search baseline, not a coverage-guided evolutionary algorithm.
+from either full-range `i32` values or the pool MIN/-1/0/1/MAX.
+Struct bool fields are sampled as 0/1 seed slots and emitted as bool literals.
+This is a bounded batch random-search baseline, not a coverage-guided evolutionary algorithm.
 `--samples` is a hard candidate budget (1..10000); the process timeout (1..3600
 seconds) applies separately to each Cargo stage. On macOS/Linux, timeouts terminate
 the entire stage process group, including test executables. This executes real
@@ -47,10 +50,11 @@ crate code and is not a security sandbox. Windows execution is not supported yet
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
-- `test-cases.json`: versioned typed scalar programs derived from those candidates
+- `test-cases.json`: versioned typed programs derived from those candidates
   and the analyzed signature catalog. The engine validates and renders this IR
   for both instrumented candidates and archived tests; raw source snippets are
-  not accepted as test statements. This artifact does not alter summary schema 1.
+  not accepted as test statements. Container schema 2 also records the struct
+  catalog; individual scalar programs remain IR v1, struct programs use IR v2.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -64,3 +68,18 @@ Generated tests exercise executions; they do not infer correctness assertions or
 automatically assert that observed behavior is the intended behavior. The result
 format is a local first implementation, not a decision about final experiment
 storage. PostgreSQL/Redis replacement is still a separate roadmap decision.
+
+## Struct milestone and format changes
+
+`make struct-example` generates and archives tests that construct a non-Copy Point
+from an i32 and a bool, pass it to a free function, and collect actual coverage.
+Private/non-scalar fields and unsupported type/module paths are explicitly skipped.
+The validator rejects incorrect/duplicate/missing fields, unknown struct types,
+and use after move (including passing the same struct twice in one call).
+All structs are conservatively non-Copy until trait facts are exported.
+
+`summary.json` is now schema 2: `Candidate.arguments` are flattened scalar seed
+slots, in parameter order and then struct-field declaration order. Bool slots are
+0/1. Consult `test-cases.json` for the typed program and catalog rather than
+interpreting these slots as a function's flat Rust argument list. HIR and MIR
+formats are unchanged. Existing i32-only candidates retain their sampling order.

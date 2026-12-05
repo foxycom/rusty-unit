@@ -2,6 +2,9 @@
 
 Nothing in this directory belongs to the active Cargo workspace or modern build.
 The unused standalone source writer was removed; it remains recoverable from Git.
+Java build/dependency metadata and its JDK selector have also been retired: only
+the source/test references are needed for migration. The old runnable layout and
+dependency versions remain recoverable from Git, not maintained as a second build.
 Root `make` / `make build` builds Rust only. Do not initialize the old compiler
 submodule or install Java/Gradle to work on the modern implementation.
 

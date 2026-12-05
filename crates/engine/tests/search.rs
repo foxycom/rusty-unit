@@ -178,3 +178,64 @@ fn typed_return_value_chain_compiles_and_executes() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn native_search_constructs_public_structs_and_skips_private_fields() {
+    use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
+    let source = "pub struct Point { pub x:i32, pub enabled:bool }\npub struct Hidden { pub x:i32, flag:bool }\npub fn take(point:Point)->i32 { if point.enabled {if point.x<0 {-1} else {1}} else {0} }\npub fn scalar(x:i32)->i32 {x}\npub fn hidden(value:Hidden)->i32 {value.x}";
+    let fixture = Fixture::new(source);
+    let summary = search(fixture.config("structs")).unwrap();
+    assert_eq!(summary.schema_version, 2);
+    assert_eq!(summary.failed, 0);
+    assert!(summary.archive.iter().any(|case| case.function == "take"));
+    assert!(summary.skipped.iter().any(|name| name.contains("Hidden")));
+    assert!(summary.skipped.iter().any(|name| name == "hidden"));
+    assert!(
+        !summary
+            .candidates
+            .iter()
+            .any(|case| case.function == "hidden")
+    );
+    let ir: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.0.join("structs/test-cases.json")).unwrap())
+            .unwrap();
+    assert_eq!(ir["schema_version"], 2);
+    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
+    let structs: Structs = serde_json::from_value(ir["structs"].clone()).unwrap();
+    assert!(!structs.contains_key("Hidden"));
+    let mut constructed = false;
+    for case in ir["cases"].as_array().unwrap() {
+        let program: TestCase = serde_json::from_value(case["program"].clone()).unwrap();
+        program
+            .validate_with_structs(&signatures, &structs)
+            .unwrap();
+        constructed |= program.schema_version == 2;
+    }
+    assert!(constructed);
+    let archived = fs::read_to_string(fixture.0.join("structs/crate/src/lib.rs")).unwrap();
+    assert!(archived.contains("crate::Point {"));
+    // Differential check: rustc must reject the same non-Copy reuse rejected
+    // by the core validator. Mutate only this test-owned output copy.
+    let invalid = archived.replacen(
+        "let _ = crate::take(value_2);",
+        "let _ = crate::take(value_2); let _ = crate::take(value_2);",
+        1,
+    );
+    assert_ne!(invalid, archived);
+    fs::write(fixture.0.join("structs/crate/src/lib.rs"), invalid).unwrap();
+    let rejected = std::process::Command::new("cargo")
+        .args(["check", "--offline", "--tests"])
+        .current_dir(fixture.0.join("structs/crate"))
+        .env("RUSTUP_TOOLCHAIN", rusty_unit_engine::toolchain())
+        .env("CARGO_TARGET_DIR", fixture.0.join("move-check"))
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("E0382"));
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("input/src/lib.rs")).unwrap(),
+        source
+    );
+}

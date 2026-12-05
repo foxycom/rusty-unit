@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use rusty_unit_core::test_case::{Output, ScalarType, Signature, Signatures, TestCase};
+use rusty_unit_core::test_case::{
+    Field, Output, Signature, Signatures, StructDefinition, Structs, TestCase, ValueType,
+};
 use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -48,7 +50,7 @@ pub struct Summary {
 struct Callable {
     name: String,
     source: PathBuf,
-    arity: usize,
+    layout: Vec<ValueType>,
 }
 
 /// SplitMix64 with a fixed algorithm; seed zero is valid.
@@ -214,6 +216,50 @@ pub fn search(config: Config) -> Result<Summary> {
     let mut functions = Vec::new();
     let mut signatures = Signatures::new();
     let mut skipped = Vec::new();
+    let mut structs = Structs::new();
+    for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
+        let Some(init) = callable.get("StructInit") else {
+            continue;
+        };
+        let Some(name) = init["return_type"]["Struct"]["name"].as_str() else {
+            continue;
+        };
+        let source = init["src_file_path"]
+            .as_str()
+            .and_then(|path| Path::new(path).canonicalize().ok());
+        let fields = init["params"].as_array().and_then(|params| {
+            params
+                .iter()
+                .map(|field| {
+                    let name = field["name"].as_str()?;
+                    if !identifier(name) || name.contains("::") {
+                        return None;
+                    }
+                    Some(Field {
+                        name: name.into(),
+                        ty: scalar_type(&field["ty"])?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        if init["is_public"] == true
+            && !name.contains("::")
+            && identifier(name)
+            && source.as_ref() == Some(&library_source)
+            && fields.is_some()
+        {
+            structs.insert(
+                name.into(),
+                StructDefinition {
+                    fields: fields.unwrap(),
+                },
+            );
+        } else {
+            skipped.push(format!(
+                "struct {name}: only crate-root public scalar fields are supported"
+            ));
+        }
+    }
     for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
         let Some(function) = callable.get("Function") else {
             continue;
@@ -225,9 +271,20 @@ pub fn search(config: Config) -> Result<Summary> {
         let Some(body) = mir.functions.iter().find(|f| f.name == name) else {
             continue;
         };
-        if !params
+        let parameters = params
             .iter()
-            .all(|p| p["ty"] == json!({"Prim":{"Int":"I32"}}))
+            .map(|p| {
+                if p["ty"] == json!({"Prim":{"Int":"I32"}}) {
+                    Some(ValueType::I32)
+                } else {
+                    let name = p["ty"]["Struct"]["name"].as_str()?;
+                    structs
+                        .contains_key(name)
+                        .then(|| ValueType::Struct(name.into()))
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        if parameters.is_none()
             || body.control_dependence.status != "complete"
             || name.contains("::")
             || name.split("::").any(|part| !identifier(part))
@@ -245,27 +302,33 @@ pub fn search(config: Config) -> Result<Summary> {
         if !source.starts_with(&work) {
             return Err("analysis source is outside the crate copy".into());
         }
+        let parameters = parameters.unwrap();
+        let layout = parameters
+            .iter()
+            .flat_map(|ty| match ty {
+                ValueType::Struct(name) => structs[name]
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect::<Vec<_>>(),
+                scalar => vec![scalar.clone()],
+            })
+            .collect();
         functions.push(Callable {
             name: name.into(),
             source,
-            arity: params.len(),
+            layout,
         });
         let output = match &function["return_type"] {
             Value::Null => Output::Unit,
-            value if *value == json!({"Prim":{"Int":"I32"}}) => Output::Value(ScalarType::I32),
-            value if *value == json!({"Prim":"Bool"}) => Output::Value(ScalarType::Bool),
+            value if *value == json!({"Prim":{"Int":"I32"}}) => Output::Value(ValueType::I32),
+            value if *value == json!({"Prim":"Bool"}) => Output::Value(ValueType::Bool),
             _ => Output::DiscardOnly,
         };
-        signatures.insert(
-            name.into(),
-            Signature {
-                parameters: vec![ScalarType::I32; params.len()],
-                output,
-            },
-        );
+        signatures.insert(name.into(), Signature { parameters, output });
     }
     if functions.is_empty() {
-        return Err("no supported free functions with i32 parameters".into());
+        return Err("no supported free functions with constructible parameters".into());
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
     let mut originals = BTreeMap::new();
@@ -303,7 +366,17 @@ pub fn search(config: Config) -> Result<Summary> {
             Candidate {
                 id: index as u64 + 1,
                 function: f.name.clone(),
-                arguments: (0..f.arity).map(|_| random.i32()).collect(),
+                arguments: f
+                    .layout
+                    .iter()
+                    .map(|ty| {
+                        if *ty == ValueType::Bool {
+                            (random.next() & 1) as i32
+                        } else {
+                            random.i32()
+                        }
+                    })
+                    .collect(),
                 source: f
                     .source
                     .strip_prefix(&work)
@@ -316,15 +389,15 @@ pub fn search(config: Config) -> Result<Summary> {
     let programs = candidates
         .iter()
         .map(|case| {
-            let program = TestCase::i32_call(&case.function, &case.arguments)?;
-            program.validate(&signatures)?;
+            let program =
+                TestCase::from_inputs(&case.function, &case.arguments, &signatures, &structs)?;
             Ok(json!({"id": case.id, "program": program}))
         })
         .collect::<Result<Vec<_>>>()?;
     fs::write(
         output.join("test-cases.json"),
         serde_json::to_vec_pretty(&json!({
-            "schema_version": 1, "signatures": &signatures, "cases": programs
+            "schema_version": 2, "signatures": &signatures, "structs": &structs, "cases": programs
         }))
         .map_err(|e| e.to_string())?,
     )
@@ -335,6 +408,7 @@ pub fn search(config: Config) -> Result<Summary> {
         &work,
         &candidates,
         &signatures,
+        &structs,
         true,
     )?;
     let trace = output.join("traces.txt");
@@ -435,6 +509,7 @@ pub fn search(config: Config) -> Result<Summary> {
         &work,
         &archive,
         &signatures,
+        &structs,
         false,
     )?;
     // These files were exclusively created by this run after collision checks.
@@ -447,7 +522,7 @@ pub fn search(config: Config) -> Result<Summary> {
     )?;
     let passed = results.values().filter(|ok| **ok).count();
     let summary = Summary {
-        schema_version: 1,
+        schema_version: 2,
         algorithm: "random-search",
         seed: config.seed,
         toolchain: toolchain().into(),
@@ -467,13 +542,18 @@ pub fn search(config: Config) -> Result<Summary> {
     Ok(summary)
 }
 
+fn scalar_type(value: &Value) -> Option<ValueType> {
+    if *value == json!({"Prim":{"Int":"I32"}}) {
+        Some(ValueType::I32)
+    } else if *value == json!({"Prim":"Bool"}) {
+        Some(ValueType::Bool)
+    } else {
+        None
+    }
+}
+
 fn identifier(text: &str) -> bool {
-    let text = text.strip_prefix("r#").unwrap_or(text);
-    !text.is_empty()
-        && text
-            .chars()
-            .enumerate()
-            .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
+    !text.contains("::") && rusty_unit_core::test_case::valid_path(text)
 }
 
 fn write_tests(
@@ -482,6 +562,7 @@ fn write_tests(
     root: &Path,
     cases: &[Candidate],
     signatures: &Signatures,
+    structs: &Structs,
     instrumented: bool,
 ) -> Result<()> {
     for (file, original) in originals {
@@ -500,8 +581,9 @@ fn write_tests(
                 if instrumented {
                     text.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
                 }
-                let program = TestCase::i32_call(&case.function, &case.arguments)?;
-                text.push_str(&program.render_rust(signatures)?);
+                let program =
+                    TestCase::from_inputs(&case.function, &case.arguments, signatures, structs)?;
+                text.push_str(&program.render_with_structs(signatures, structs)?);
                 text.push_str("}\n");
             }
             text.push_str("}\n");
