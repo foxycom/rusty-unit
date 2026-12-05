@@ -59,7 +59,8 @@ complete replacement for the old generator's typed test-case model.
 ### Resume checkpoint and working rules
 
 Last completed milestone: validated scalar mutation in the typed IR (5a).
-Resume with statement insertion/removal and dependency repair (5b). The primitive demo still
+The obsolete metrics tools have been retired. Resume with statement
+insertion/removal and dependency repair (5b). The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
@@ -293,20 +294,6 @@ Java and old compiler references are isolated under `legacy/`, never loaded by
 the active workspace. Root make targets build Rust only; the obsolete upstream
 compiler submodule and abandoned writer have been removed. Retire remaining
 reference components as their rules are captured by modern tests; see `legacy/README.md`.
-
-### Separate cleanup: historical tools
-
-The active Cargo workspace, CI and CLI do not use `tools/`. Audit it separately
-from search-operator work:
-
-- [ ] Trace the pinned `tools/rust-code-analysis` snapshot to its upstream
-  revision and check for local differences or historical experiment inputs
-  that still require it.
-- [ ] Check whether `tools/metrics-parser` is needed to reproduce historical
-  method counts and logical lines of code. Capture the input JSON fields and
-  expected totals in a small fixture if that workflow is still needed.
-- [ ] Retain only what is needed for reproducibility; clean up the workspace
-  exclusion and build-output ignore entry if the directories are retired.
 
 ## Deferred decision: serverless experiment storage
 

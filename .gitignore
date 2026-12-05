@@ -12,9 +12,6 @@
 /expose.tex
 /concept-presentation.pdf
 
-# Generated Java build output.
-/tools/metrics-parser/build/
-
 ## Core latex/pdflatex auxiliary files:
 *.aux
 *.lof

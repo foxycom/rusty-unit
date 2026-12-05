@@ -58,6 +58,6 @@ and output details.
 [legacy/](legacy/README.md) contains the Java and 2022 compiler source references,
 not active builds. They are retained only for behavior that has not yet been ported
 and tested; obsolete entry points and the unused compiler submodule were removed.
-`evaluation/`, `experiments/` and `tools/` are historical research assets, not active
+`evaluation/` and `experiments/` are historical research assets, not active
 workspace packages. The [roadmap](ROADMAP.md) records migration and retirement
 criteria, plus the deferred decision about serverless experiment storage.
