@@ -489,8 +489,9 @@ CARGO_NET_OFFLINE=true make real-crates CRATES_DIR=/path/to/unpacked-releases
 
 The [runner](experiments/real-crates.sh) uses DynaMOSA at seed 42, default
 features and budgets of 48, 48 and 96 candidates respectively. Its combined
-`replay-report.json` records versions, exercised targets, block coverage and
-how many archived tests passed without instrumentation. Each run also retains
+`replay-report.json` (schema 2) records versions, exercised targets, both
+aggregate and per-function block coverage, and how many archived tests passed
+without instrumentation. Each run also retains
 the raw diagnostics and the archive import manifest.
 
 The manual [Real crate replay workflow](.github/workflows/real-crates.yml)
@@ -502,7 +503,7 @@ coverage is reported, not used as a CI threshold.
 | Release | Normal-flow blocks in selected bodies | Uninstrumented replay |
 | --- | ---: | ---: |
 | Quick-XML 0.42.0 | 41/53 | 7 passed |
-| Time 0.3.55 | 36/56 | 25 passed |
+| Time 0.3.55 | 41/56 | 30 passed |
 | Humantime 2.4.0 | 171/179 | 28 passed |
 
 The [Quick-XML checks](experiments/quick-xml-expectations.json) now assert that
@@ -517,6 +518,19 @@ trait methods and wider return-value support remain separate.
 Time's block total grows from 6 to 56 because the run now includes the
 `next` and `previous` bodies on both `Month` and `Weekday`; the two totals
 describe different sets of functions.
+
+On the same seven bodies, the default `--enum-sampling distinct` now tries
+each receiver variant before repeating. The four explicit Time checks are
+unchanged. With seed 42 and 48 candidates, the previous
+`--enum-sampling random` policy covers 36/56 blocks versus 41/56 with the
+distinct policy. For an equal-budget comparison, run the same Time release
+with `--algorithm dynamosa --enum-method-checks experiments/time-enum-method-checks.json`
+and change only `--enum-sampling`. Compare the maps in
+`coverage-by-function.json`, not totals from different sets of bodies.
+
+At seed 7 and 48 candidates the same comparison was 34/56 versus 41/56.
+At seed 42 and 96 candidates it was 44/56 versus 52/56; the distinct policy
+tried all 12 months in each of the two month transition methods.
 
 ## Deferred decision: serverless experiment storage
 

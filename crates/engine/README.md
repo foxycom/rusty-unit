@@ -71,6 +71,12 @@ discards the function's return value. Public inherent methods on the same
 enums are supported only as `fn(self, i32) -> u8` or `fn(self) -> Self`. The receiver is
 passed by value; borrowed receivers, trait methods, data-carrying enums and
 cross-crate enums remain outside the slice.
+
+By default, each target with an enum input tries every distinct variant before
+sampling repeats or applying search operators to that target. Explicit checks
+retain their supplied inputs and order, and count toward the first pass.
+The same candidate budget applies, so a small budget may cover only a prefix.
+Use `--enum-sampling random` to reproduce the previous sampling policy.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
@@ -301,6 +307,10 @@ graphs remain outside dynamic activation.
   the same candidate IDs as `test-cases.json`.
 - `summary.json`: seed, exact candidates, exported archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
+- `coverage-by-function.json` (schema 1): enum sampling policy and measured
+  covered/total normal-flow blocks for each selected MIR body, including bodies
+  with zero coverage. The counts come from the instrumented cases retained in
+  the archive; this report is written only after uninstrumented replay passes.
 - `test-cases.json`: versioned typed programs derived from those candidates
   and the analyzed signature catalog. The engine validates and renders this IR
   for both instrumented candidates and archived tests; raw source snippets are

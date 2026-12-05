@@ -47,7 +47,30 @@ pub struct SearchOptions {
     pub cargo_features: CargoFeatures,
     pub parser_corpus: Option<PathBuf>,
     pub enum_method_checks: Option<PathBuf>,
+    pub enum_sampling: EnumSampling,
     pub package: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnumSampling {
+    #[default]
+    Distinct,
+    Random,
+}
+
+impl std::str::FromStr for EnumSampling {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "distinct" => Ok(Self::Distinct),
+            "random" => Ok(Self::Random),
+            _ => Err(format!(
+                "unknown enum sampling policy {name}; use distinct or random"
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1119,6 +1142,14 @@ pub fn search_with_options(
     // Operator draws must not shift the baseline's random stream.
     let mut factory_random = Random::new(config.seed ^ 0xD5F9_367C_A5E1_410B);
     let mut crossover_random = Random::new(config.seed ^ 0xAB8E_25C7_F643_D019);
+    let mut enum_passes: Vec<_> = functions
+        .iter()
+        .map(|target| {
+            (options.enum_sampling == EnumSampling::Distinct)
+                .then(|| seeding::EnumPass::new(&target.layout))
+                .flatten()
+        })
+        .collect();
     for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
         let id = index as u64 + 1;
         let target_index = index % functions.len();
@@ -1138,7 +1169,12 @@ pub fn search_with_options(
             .get(target.name.as_str())
             .map_or(&[][..], Vec::as_slice);
         let enum_check = enum_checks_for_target.get(visit);
-        let can_edit = string_argument.is_none() && enum_check.is_none();
+        let enum_pass = &mut enum_passes[target_index];
+        let can_edit = string_argument.is_none()
+            && enum_check.is_none()
+            && !enum_pass
+                .as_ref()
+                .is_some_and(seeding::EnumPass::has_remaining);
         let callable_seed = callable_seeds
             .get(target_index)
             .and_then(Option::as_ref)
@@ -1210,6 +1246,9 @@ pub fn search_with_options(
             };
             (program, Vec::new(), None)
         } else if let Some((inputs, expected)) = enum_check {
+            if let Some(pass) = enum_pass {
+                pass.record(inputs);
+            }
             let program = match expected {
                 EnumMethodExpectation::U8(expected) => TestCase::from_checked_enum_method(
                     &target.name,
@@ -1264,6 +1303,9 @@ pub fn search_with_options(
         } else {
             // Consume the same baseline draws even when crossover succeeds.
             let mut arguments: Vec<_> = target.layout.iter().map(|ty| random.scalar(ty)).collect();
+            if let Some(pass) = enum_pass {
+                pass.apply(&mut arguments);
+            }
             if let Some(seeds) = seeds.get(target_index) {
                 seeds.apply(visit, &mut arguments);
             }
@@ -1482,6 +1524,15 @@ pub fn search_with_options(
         &[],
     )?;
     write_archive_manifest(&runner, &archive)?;
+    let by_function = evaluation::coverage_by_function(&mir, &batch_context.selected, &covered);
+    write_json(
+        &output.join("coverage-by-function.json"),
+        &json!({
+            "schema_version": 1,
+            "enum_sampling": options.enum_sampling,
+            "functions": by_function,
+        }),
+    )?;
     if let Some(dynamic) = dynamic {
         write_json(
             &output.join("branch-archive.json"),

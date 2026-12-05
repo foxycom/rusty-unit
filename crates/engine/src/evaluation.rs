@@ -14,6 +14,34 @@ use serde_json::Value;
 
 use crate::{Candidate, Result, StageError};
 
+#[derive(Serialize)]
+pub(super) struct FunctionCoverage {
+    covered_blocks: usize,
+    total_blocks: usize,
+}
+
+pub(super) fn coverage_by_function<'a>(
+    mir: &'a Analysis,
+    selected: &BTreeSet<&str>,
+    covered: &BTreeSet<(u64, usize)>,
+) -> BTreeMap<&'a str, FunctionCoverage> {
+    mir.functions
+        .iter()
+        .filter(|body| selected.contains(body.name.as_str()))
+        .map(|body| {
+            let reachable = &body.control_dependence.reachable_blocks;
+            let coverage = FunctionCoverage {
+                covered_blocks: reachable
+                    .iter()
+                    .filter(|&&block| covered.contains(&(body.trace_id, block)))
+                    .count(),
+                total_blocks: reachable.len(),
+            };
+            (body.name.as_str(), coverage)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum CaseOutcome {

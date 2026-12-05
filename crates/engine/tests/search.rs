@@ -769,6 +769,77 @@ mod calendar {
 }
 
 #[test]
+fn distinct_enum_sampling_finishes_the_first_pass_before_repeating() {
+    let fixture = Fixture::new(
+        r#"
+pub enum Digit { A, B, C, D, E, F, G, H, I }
+impl Digit {
+    pub fn read(self, _: i32) -> u8 {
+        match self {
+            Self::A => 0, Self::B => 1, Self::C => 2,
+            Self::D => 3, Self::E => 4, Self::F => 5,
+            Self::G => 6, Self::H => 7, Self::I => 8,
+        }
+    }
+}
+"#,
+    );
+    let corpus = fixture.0.join("digit.json");
+    fs::write(
+        &corpus,
+        r#"{"Digit::read":[{"variant":"D","argument":2024,"expect":3}]}"#,
+    )
+    .unwrap();
+    let run = |name, enum_sampling| {
+        let mut config = fixture.config(name);
+        config.samples = 12;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::DynaMosa,
+            rusty_unit_engine::SearchOptions {
+                enum_method_checks: Some(corpus.clone()),
+                enum_sampling,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    use rusty_unit_engine::EnumSampling;
+    let distinct = run("distinct", EnumSampling::Distinct);
+    let repeat = run("repeat", EnumSampling::Distinct);
+    let baseline = run("random", EnumSampling::Random);
+    assert_eq!(distinct.candidates, repeat.candidates);
+    assert_eq!(distinct.candidates[0], baseline.candidates[0]);
+    assert_eq!(distinct.candidates[0].arguments, [3, 2024]);
+    assert_eq!(distinct.candidates[0].expected_u8, Some(3));
+    let first_pass = &distinct.candidates[..9];
+    assert!(first_pass.iter().all(|case| case.parent_id.is_none()));
+    assert_eq!(
+        first_pass
+            .iter()
+            .map(|case| case.arguments[0])
+            .collect::<std::collections::BTreeSet<_>>(),
+        (0..9).collect()
+    );
+    assert_ne!(distinct.candidates, baseline.candidates);
+    for (name, summary) in [("distinct", distinct), ("random", baseline)] {
+        let report: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.0.join(name).join("coverage-by-function.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["enum_sampling"], name);
+        assert_eq!(
+            report["functions"],
+            serde_json::json!({
+                "Digit::read": { "covered_blocks": summary.covered_blocks, "total_blocks": summary.total_blocks }
+            })
+        );
+        assert_eq!(summary.passed, 12);
+    }
+}
+
+#[test]
 fn enum_transitions_assert_variants_without_partial_eq() {
     let fixture = Fixture::new(
         r#"

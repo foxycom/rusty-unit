@@ -7,6 +7,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Random, scalar_layout};
 
+/// One pass through a callable's unit-enum slot, including explicitly checked inputs.
+pub(super) struct EnumPass {
+    slot: usize,
+    remaining: Vec<i32>,
+}
+
+impl EnumPass {
+    pub(super) fn new(layout: &[ValueType]) -> Option<Self> {
+        layout.iter().enumerate().find_map(|(slot, ty)| {
+            let ValueType::UnitEnum(ty) = ty else {
+                return None;
+            };
+            Some(Self {
+                slot,
+                remaining: (0..ty.variants.len() as i32).collect(),
+            })
+        })
+    }
+
+    pub(super) fn has_remaining(&self) -> bool {
+        !self.remaining.is_empty()
+    }
+
+    pub(super) fn record(&mut self, arguments: &[i32]) {
+        self.remaining
+            .retain(|&variant| variant != arguments[self.slot]);
+    }
+
+    pub(super) fn apply(&mut self, arguments: &mut [i32]) {
+        if self.has_remaining() {
+            // Reuse the ordinary enum draw; don't shift any other RNG draws.
+            let index = arguments[self.slot] as usize % self.remaining.len();
+            arguments[self.slot] = self.remaining.swap_remove(index);
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub(super) enum ParserInput {

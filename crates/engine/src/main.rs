@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] {
         println!(
-            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\n\nDefault algorithm: random-search.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
+            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--enum-sampling distinct|random] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\n\nDefault algorithm: random-search. The default enum policy tries each variant before repeating.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
         return ExitCode::SUCCESS;
     }
@@ -51,6 +51,7 @@ fn main() -> ExitCode {
                 "--enum-method-checks" => {
                     search_options.enum_method_checks = Some(PathBuf::from(value))
                 }
+                "--enum-sampling" => search_options.enum_sampling = value.parse()?,
                 "--package" => search_options.package = Some(value.clone()),
                 "--timeout-seconds" => {
                     timeout_seconds = value.parse().map_err(|_| "invalid timeout")?
