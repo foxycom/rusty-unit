@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rusty_unit_engine::{Config, search};
+use rusty_unit_engine::{Algorithm, Config, search_with_algorithm};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] {
         println!(
-            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N]\n\nScope: dependency-free libraries; root functions, simple generic calls and struct arguments, and bounded inherent method sequences with scoped borrows. Struct fields: i32/bool.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
+            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--algorithm random-search|scalar-mutation]\n\nDefault algorithm: random-search.\nScope: dependency-free libraries; root functions, simple generic calls and struct arguments, and bounded inherent method sequences with scoped borrows. Struct fields: i32/bool.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
         return ExitCode::SUCCESS;
     }
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         let mut seed = 1;
         let mut samples = 64;
         let mut timeout_seconds = 120;
+        let mut algorithm = Algorithm::default();
         let mut seen = std::collections::BTreeSet::new();
         for pair in args[1..].chunks_exact(2) {
             if !seen.insert(&pair[0]) {
@@ -34,20 +35,24 @@ fn main() -> ExitCode {
                 "--driver" => driver = PathBuf::from(&pair[1]),
                 "--seed" => seed = pair[1].parse().map_err(|_| "invalid seed")?,
                 "--samples" => samples = pair[1].parse().map_err(|_| "invalid sample count")?,
+                "--algorithm" => algorithm = pair[1].parse()?,
                 "--timeout-seconds" => {
                     timeout_seconds = pair[1].parse().map_err(|_| "invalid timeout")?
                 }
                 option => return Err(format!("unknown option {option}")),
             }
         }
-        let summary = search(Config {
-            input: input.ok_or("--crate is required")?,
-            output: output.ok_or("--output is required")?,
-            driver,
-            seed,
-            samples,
-            timeout_seconds,
-        })?;
+        let summary = search_with_algorithm(
+            Config {
+                input: input.ok_or("--crate is required")?,
+                output: output.ok_or("--output is required")?,
+                driver,
+                seed,
+                samples,
+                timeout_seconds,
+            },
+            algorithm,
+        )?;
         println!(
             "{} candidates; {} passed, {} panicked; {} archived; {}/{} normal-flow blocks covered",
             summary.candidates.len(),

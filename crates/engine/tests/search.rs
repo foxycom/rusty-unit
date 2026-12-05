@@ -5,6 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "search/mutation.rs"]
+mod mutation;
+
 #[path = "search/borrows.rs"]
 mod borrows;
 #[path = "search/generic_methods.rs"]

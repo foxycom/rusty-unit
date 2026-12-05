@@ -3,7 +3,7 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
@@ -13,6 +13,15 @@ search-example: engine
 	./compiler/driver/target/debug/rusty-unit search \
 		--crate crates/engine/examples/toy --output "$$run_root/result" --seed 42 --samples 64 && \
 	printf 'Result: %s\n' "$$run_root/result/summary.json"
+
+mutation-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/mutation-example.XXXXXX") && \
+	for algorithm in random-search scalar-mutation; do \
+		printf '%s (seed 42, 64 candidates): ' "$$algorithm"; \
+		./compiler/driver/target/debug/rusty-unit search --algorithm "$$algorithm" \
+			--crate crates/engine/examples/toy --output "$$run_root/$$algorithm" --seed 42 --samples 64 || exit $$?; \
+	done && \
+	printf 'Random summary: %s/random-search/summary.json\nMutation summary: %s/scalar-mutation/summary.json\n' "$$run_root" "$$run_root"
 
 driver:
 	cargo build --locked -p rusty-unit-driver

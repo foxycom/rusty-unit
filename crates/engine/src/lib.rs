@@ -1,6 +1,7 @@
-//! Initial native random-search pipeline. No Java, database or rustc_private.
+//! Native batch search pipeline. No Java, database or rustc_private.
 
 mod methods;
+mod mutation;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -28,6 +29,36 @@ pub struct Config {
     pub timeout_seconds: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Algorithm {
+    #[default]
+    RandomSearch,
+    ScalarMutation,
+}
+
+impl Algorithm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RandomSearch => "random-search",
+            Self::ScalarMutation => "scalar-mutation",
+        }
+    }
+}
+
+impl std::str::FromStr for Algorithm {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "random-search" => Ok(Self::RandomSearch),
+            "scalar-mutation" => Ok(Self::ScalarMutation),
+            _ => Err(format!(
+                "unknown algorithm {name}; use random-search or scalar-mutation"
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Candidate {
     pub id: u64,
@@ -38,6 +69,14 @@ pub struct Candidate {
     pub call_sequence: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_argument: Option<ScalarArgument>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct SavedProgram {
+    id: u64,
+    program: TestCase,
 }
 
 impl Candidate {
@@ -116,6 +155,10 @@ pub fn toolchain() -> &'static str {
 }
 
 pub fn search(config: Config) -> Result<Summary> {
+    search_with_algorithm(config, Algorithm::RandomSearch)
+}
+
+pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Summary> {
     if !(1..=10000).contains(&config.samples) || !(1..=3600).contains(&config.timeout_seconds) {
         return Err("samples must be 1..10000 and timeout-seconds 1..3600".into());
     }
@@ -538,53 +581,77 @@ pub fn search(config: Config) -> Result<Summary> {
         fs::write(file, text).map_err(|e| e.to_string())?;
     }
     let mut random = Random::new(config.seed);
-    let candidates: Vec<_> = (0..config.samples)
-        .map(|index| {
-            let f = &functions[index % functions.len()];
-            Candidate {
-                id: index as u64 + 1,
-                function: f.name.clone(),
-                call_sequence: f.method_chain.clone(),
-                type_argument: generics.get(&f.name).map(|target| target.type_argument),
-                arguments: f
-                    .layout
-                    .iter()
-                    .map(|ty| {
-                        if *ty == ValueType::Bool {
-                            (random.next() & 1) as i32
-                        } else {
-                            random.i32()
-                        }
-                    })
-                    .collect(),
-                source: f
-                    .source
-                    .strip_prefix(&work)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            }
-        })
-        .collect();
-    let uses_methods = candidates.iter().any(|case| !case.call_sequence.is_empty());
+    let mut candidates: Vec<Candidate> = Vec::with_capacity(config.samples);
+    let mut programs: Vec<SavedProgram> = Vec::with_capacity(config.samples);
     let mut schema_version = 2;
-    let mut programs = Vec::with_capacity(candidates.len());
     let mut rendered = BTreeMap::new();
-    for case in &candidates {
-        let program = if case.type_argument.is_some() {
-            TestCase::from_generic_inputs(&case.function, &case.arguments, &generics)?
-        } else if case.call_sequence.is_empty() {
-            TestCase::from_inputs(&case.function, &case.arguments, &signatures, &structs)?
+    for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
+        let id = index as u64 + 1;
+        let type_argument = generics.get(&target.name).map(|entry| entry.type_argument);
+        let parent_index = if algorithm == Algorithm::ScalarMutation {
+            index.checked_sub(functions.len())
         } else {
-            methods::program(&case.call_sequence, &case.arguments, &methods)?
+            None
+        };
+        let (program, arguments, parent_id) = if let Some(parent_index) = parent_index {
+            let parent = &candidates[parent_index];
+            let mut program = programs[parent_index].program.clone();
+            let mut arguments = parent.arguments.clone();
+            let parent_id =
+                if let Some((slot, value)) = mutation::change_scalar(&mut program, &mut random) {
+                    *arguments
+                        .get_mut(slot)
+                        .ok_or("mutated literal has no corresponding seed slot")? = value;
+                    Some(parent.id)
+                } else {
+                    None
+                };
+            (program, arguments, parent_id)
+        } else {
+            let arguments: Vec<_> = target
+                .layout
+                .iter()
+                .map(|ty| {
+                    if *ty == ValueType::Bool {
+                        (random.next() & 1) as i32
+                    } else {
+                        random.i32()
+                    }
+                })
+                .collect();
+            let program = if type_argument.is_some() {
+                TestCase::from_generic_inputs(&target.name, &arguments, &generics)?
+            } else if target.method_chain.is_empty() {
+                TestCase::from_inputs(&target.name, &arguments, &signatures, &structs)?
+            } else {
+                methods::program(&target.method_chain, &arguments, &methods)?
+            };
+            (program, arguments, None)
         };
         schema_version = schema_version.max(program.schema_version);
+        // Validate every program after mutation, before recording it or using
+        // it as a parent. Execution and archive replay use the same Rust text.
         rendered.insert(
-            case.id,
+            id,
             program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
-        programs.push(json!({"id": case.id, "program": program}));
+        programs.push(SavedProgram { id, program });
+        candidates.push(Candidate {
+            id,
+            function: target.name.clone(),
+            arguments,
+            source: target
+                .source
+                .strip_prefix(&work)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            call_sequence: target.method_chain.clone(),
+            type_argument,
+            parent_id,
+        });
     }
+    let uses_methods = candidates.iter().any(|case| !case.call_sequence.is_empty());
     let compatible_structs: BTreeMap<_, _> = structs
         .iter()
         .filter(|(key, _)| schema_version >= 6 || !generic_struct_keys.contains(*key))
@@ -757,7 +824,7 @@ pub fn search(config: Config) -> Result<Summary> {
     let passed = results.values().filter(|ok| **ok).count();
     let summary = Summary {
         schema_version,
-        algorithm: "random-search",
+        algorithm: algorithm.name(),
         seed: config.seed,
         toolchain: toolchain().into(),
         candidates,

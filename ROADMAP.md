@@ -58,14 +58,13 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: bounded generic inherent methods and compiler-resolved
-associated type projections (4c). Resume with milestone 5, starting with scalar
-mutation in the typed IR. The primitive demo still
+Last completed milestone: validated scalar mutation in the typed IR (5a).
+Resume with statement insertion/removal and dependency repair (5b). The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Use `make generic-method-example` for the
-latest slice, alongside the method, borrow and generic function/struct demos.
+test count for future milestones. Use `make mutation-example` for the latest
+slice, alongside the method, borrow and generic demos.
 
 For every implementation slice:
 
@@ -203,8 +202,18 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
 
 ### 5. Search operators and DynaMOSA
 
-Implement mutation of typed inputs/statements with validation after every change,
-then type-safe crossover and constant/callable seeding. Compare against seeded
+- **5a — Implemented: scalar mutation.** Each target starts with the same seed
+  program as random search, then mutates one typed literal per visit. Integers
+  take a bounded neighbor step and booleans flip; statement structure stays
+  unchanged. Each mutant validates and counts against the same candidate budget.
+  `make mutation-example` compares coverage and failures against the baseline.
+  This is a batch mutation baseline, not a port of Java's Gaussian integer delta
+  or a feedback-guided search.
+- **5b — Next: statement insertion/removal.** Repair value dependencies after
+  each edit and validate types, moves and scopes before executing the result.
+
+Continue with typed statement edits validated after every change, then
+constant/callable seeding and type-safe crossover. Compare against seeded
 random search under identical candidate budgets. Only then add dynamic target
 selection, non-dominated sorting and DynaMOSA's archive/selection logic.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
@@ -262,9 +271,11 @@ references, not an alternate supported application.
 - `compiler/driver/tests/smoke.rs`: compiler argument/sysroot handling, original
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
   Focused associated-call and generic fixtures are in separate smoke modules.
+- `crates/engine/tests/search/mutation.rs`: equal budgets, deterministic
+  lineage, exact literal changes, and instrumented execution plus archive replay.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
   Re-run the primitive, struct, method, borrow, generic, generic-struct and
-  generic-method CLI examples when generation/execution
+  generic-method and mutation CLI examples when generation/execution
   changes. Never equate a pure serialization snapshot with a
   successful generated-code compilation and instrumented execution.
 
@@ -282,6 +293,20 @@ Java and old compiler references are isolated under `legacy/`, never loaded by
 the active workspace. Root make targets build Rust only; the obsolete upstream
 compiler submodule and abandoned writer have been removed. Retire remaining
 reference components as their rules are captured by modern tests; see `legacy/README.md`.
+
+### Separate cleanup: historical tools
+
+The active Cargo workspace, CI and CLI do not use `tools/`. Audit it separately
+from search-operator work:
+
+- [ ] Trace the pinned `tools/rust-code-analysis` snapshot to its upstream
+  revision and check for local differences or historical experiment inputs
+  that still require it.
+- [ ] Check whether `tools/metrics-parser` is needed to reproduce historical
+  method counts and logical lines of code. Capture the input JSON fields and
+  expected totals in a small fixture if that workflow is still needed.
+- [ ] Retain only what is needed for reproducibility; clean up the workspace
+  exclusion and build-output ignore entry if the directories are retired.
 
 ## Deferred decision: serverless experiment storage
 

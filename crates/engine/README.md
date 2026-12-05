@@ -35,14 +35,15 @@ The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
 generic free functions it samples the driver-selected concrete scalar signature.
 It can also construct eligible concrete named structs for by-value consumers.
-Escaping references, nested structs, arbitrary ownership-aware sequences, mutation and
+Escaping references, nested structs, mutation of statement sequences and
 DynaMOSA remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
 from either full-range `i32` values or the pool MIN/-1/0/1/MAX.
 Struct bool fields are sampled as 0/1 seed slots and emitted as bool literals.
-This is a bounded batch random-search baseline, not a coverage-guided evolutionary algorithm.
+This is the default `--algorithm random-search` baseline, not a
+coverage-guided evolutionary algorithm.
 `--samples` is a hard candidate budget (1..10000); the process timeout (1..3600
 seconds) applies separately to each Cargo stage. On macOS/Linux, timeouts terminate
 the entire stage process group, including test executables. This executes real
@@ -172,3 +173,26 @@ The raw trace labels each generic MIR body by the chosen method path, including
 if user code indirectly calls it with another type. Coverage for that body is
 credited only to a generated test that explicitly selects the method. The
 trace does not distinguish monomorphizations within such a test.
+
+## Scalar mutation
+
+`--algorithm scalar-mutation` uses the same round-robin target schedule and
+same initial random program per target as the default. On later visits it
+clones the previous program for that target and changes exactly one typed
+literal: `bool` flips, and `i32` takes a seeded step of ±1 (stepping inward at
+the range limits). A target without literals repeats unchanged and still
+consumes one slot. Every program is validated before execution and before it
+can become a parent. Mutants include `parent_id` in the summary, and their
+scalar arguments, typed IR, and archived Rust reflect the same change.
+
+The batch is generated before execution. Panics do not contribute coverage,
+there are no retries or feedback-based parents, and there is no new IR version.
+An incomplete or timed-out run fails and keeps its stage logs rather than
+publishing coverage as if the batch finished.
+
+`make mutation-example` runs both modes on the toy crate with the same seed 42
+and 64 candidates. In this fixture, random search covered **7/7** normal-flow
+blocks (four archived tests), and scalar mutation covered **4/7** (two archived
+tests). Both runs had 64 passes, zero panics and no incomplete feedback. This
+compares a local walk with global sampling on one fixture, not general search
+quality.
