@@ -100,8 +100,12 @@ pub enum Output {
     ResultStatus,
     /// The compiler proved the success payload is the standard Duration.
     ResultDuration,
+    /// The compiler proved the success payload is the standard Cow<str>.
+    ResultCowStr,
     /// A compiler-verified u8 result that may be discarded or asserted, not bound.
     CheckableU8,
+    /// Same unit enum as the single by-value receiver; may be asserted, not bound.
+    CheckableEnum,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,10 +159,20 @@ pub enum Statement {
         argument: ValueId,
         expected: ResultExpectation,
     },
+    AssertText {
+        function: String,
+        argument: ValueId,
+        expected: String,
+    },
     AssertU8 {
         function: String,
         arguments: Vec<ValueId>,
         expected: u8,
+    },
+    AssertEnum {
+        function: String,
+        arguments: Vec<ValueId>,
+        expected: String,
     },
     AssociatedCall {
         function: String,
@@ -200,6 +214,11 @@ pub struct FactoryInput<'a> {
     pub path: &'a str,
 }
 
+enum EnumAssertion<'a> {
+    U8(u8),
+    Variant(&'a str),
+}
+
 impl TestCase {
     pub fn from_string_input(
         function: &str,
@@ -236,6 +255,24 @@ impl TestCase {
             } else {
                 string_schema_version(function, signatures, 9)
             },
+            signatures,
+        )
+    }
+
+    pub fn from_checked_text_input(
+        function: &str,
+        input: String,
+        expected: String,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        Self::string_program(
+            input,
+            Statement::AssertText {
+                function: function.into(),
+                argument: ValueId(0),
+                expected,
+            },
+            13,
             signatures,
         )
     }
@@ -281,7 +318,22 @@ impl TestCase {
             inputs,
             signatures,
             &Structs::new(),
-            Some(expected),
+            Some(EnumAssertion::U8(expected)),
+        )
+    }
+
+    pub fn from_checked_enum_transition(
+        function: &str,
+        inputs: &[i32],
+        variant: &str,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        Self::input_program(
+            function,
+            inputs,
+            signatures,
+            &Structs::new(),
+            Some(EnumAssertion::Variant(variant)),
         )
     }
 
@@ -290,16 +342,21 @@ impl TestCase {
         inputs: &[i32],
         signatures: &Signatures,
         structs: &Structs,
-        expected: Option<u8>,
+        expected: Option<EnumAssertion<'_>>,
     ) -> Result<Self, String> {
         let signature = signatures.get(function).ok_or("unknown function")?;
         let (mut statements, arguments) =
             Self::lower_inputs(&signature.parameters, inputs, structs, None)?;
         statements.push(match expected {
-            Some(expected) => Statement::AssertU8 {
+            Some(EnumAssertion::U8(expected)) => Statement::AssertU8 {
                 function: function.into(),
                 arguments,
                 expected,
+            },
+            Some(EnumAssertion::Variant(expected)) => Statement::AssertEnum {
+                function: function.into(),
+                arguments,
+                expected: expected.into(),
             },
             None => Statement::Call {
                 function: function.into(),
@@ -307,15 +364,15 @@ impl TestCase {
                 result: None,
             },
         });
-        let schema_version = if signature.output == Output::CheckableU8 {
-            12
-        } else {
-            signature
+        let schema_version = match signature.output {
+            Output::CheckableU8 => 12,
+            Output::CheckableEnum => 13,
+            _ => signature
                 .parameters
                 .iter()
                 .map(ValueType::construction_version)
                 .max()
-                .unwrap_or(1)
+                .unwrap_or(1),
         };
         let program = Self {
             schema_version,
@@ -538,7 +595,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=12) {
+        if !matches!(self.schema_version, 1..=13) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -632,7 +689,7 @@ impl TestCase {
                     }
                     let signature = signatures
                         .get(function)
-                        .filter(|signature| matches!(signature.output, Output::ResultStatus | Output::ResultDuration) && signature.parameters == [ValueType::Str])
+                        .filter(|signature| matches!(signature.output, Output::ResultStatus | Output::ResultDuration | Output::ResultCowStr) && signature.parameters == [ValueType::Str])
                         .ok_or_else(|| format!("statement {index}: {function} must accept a string and return a standard Result"))?;
                     if let ResultExpectation::Duration { nanoseconds, .. } = expected {
                         if self.schema_version < 10 || signature.output != Output::ResultDuration {
@@ -646,6 +703,20 @@ impl TestCase {
                             ));
                         }
                     }
+                    self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
+                }
+                Statement::AssertText {
+                    function, argument, ..
+                } => {
+                    if self.schema_version < 13 || !valid_path(function) {
+                        return Err(format!(
+                            "statement {index}: text assertions require IR v13 and a valid callable path"
+                        ));
+                    }
+                    let signature = signatures.get(function).filter(|signature| {
+                        signature.output == Output::ResultCowStr && signature.parameters == [ValueType::Str]
+                    }).ok_or_else(|| format!("statement {index}: {function} must accept a string and return Result<Cow<str>, _>"))?;
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
                     None
                 }
@@ -667,6 +738,35 @@ impl TestCase {
                                 "statement {index}: {function} must have a checked u8 result type"
                             )
                         })?;
+                    self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
+                    None
+                }
+                Statement::AssertEnum {
+                    function,
+                    arguments,
+                    expected,
+                } => {
+                    if self.schema_version < 13 || !valid_path(function) {
+                        return Err(format!(
+                            "statement {index}: enum assertions require IR v13 and a valid callable path"
+                        ));
+                    }
+                    let signature = signatures.get(function).ok_or("unknown enum method")?;
+                    let [ValueType::UnitEnum(ty)] = signature.parameters.as_slice() else {
+                        return Err(format!(
+                            "statement {index}: expected one unit-enum receiver"
+                        ));
+                    };
+                    if signature.output != Output::CheckableEnum
+                        || !valid_path(&ty.path)
+                        || !valid_path(expected)
+                        || expected.contains("::")
+                        || !ty.variants.contains(expected)
+                    {
+                        return Err(format!(
+                            "statement {index}: {function} cannot return enum variant {expected}"
+                        ));
+                    }
                     self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
                     None
                 }
@@ -864,6 +964,15 @@ impl TestCase {
                 "statement {index}: a checkable u8 result requires IR v12"
             ));
         }
+        if matches!(
+            signature.output,
+            Output::CheckableEnum | Output::ResultCowStr
+        ) && self.schema_version < 13
+        {
+            return Err(format!(
+                "statement {index}: a checkable enum or text result requires IR v13"
+            ));
+        }
         if matches!(signature.output, Output::Value(ValueType::Reference { .. })) {
             return Err(format!(
                 "statement {index}: reference returns are not supported"
@@ -1008,6 +1117,16 @@ impl TestCase {
                         }
                     }
                 }
+                Statement::AssertText {
+                    function,
+                    argument,
+                    expected,
+                } => {
+                    text.push_str(&format!(
+                        "assert_eq!(crate::{function}(value_{}).ok().as_deref(), ::core::option::Option::Some({expected:?}), \"{function}: unexpected text result\");\n",
+                        argument.0
+                    ));
+                }
                 Statement::AssertU8 {
                     function,
                     arguments,
@@ -1020,6 +1139,20 @@ impl TestCase {
                         .join(", ");
                     text.push_str(&format!(
                         "assert_eq!(crate::{function}({arguments}), {expected}_u8, \"{function}: unexpected u8 result\");\n"
+                    ));
+                }
+                Statement::AssertEnum {
+                    function,
+                    arguments,
+                    expected,
+                } => {
+                    let [ValueType::UnitEnum(ty)] = signatures[function].parameters.as_slice()
+                    else {
+                        unreachable!("validated enum receiver");
+                    };
+                    text.push_str(&format!(
+                        "assert!(matches!(crate::{function}(value_{}), crate::{}::{expected}), \"{function}: expected {expected}\");\n",
+                        arguments[0].0, ty.path
                     ));
                 }
                 Statement::Call {
@@ -1164,13 +1297,10 @@ fn check_fields(
 }
 
 fn string_schema_version(function: &str, signatures: &Signatures, minimum: u32) -> u32 {
-    if signatures
-        .get(function)
-        .is_some_and(|signature| signature.output == Output::ResultDuration)
-    {
-        10
-    } else {
-        minimum
+    match signatures.get(function).map(|signature| &signature.output) {
+        Some(Output::ResultDuration) => 10,
+        Some(Output::ResultCowStr) => 13,
+        _ => minimum,
     }
 }
 

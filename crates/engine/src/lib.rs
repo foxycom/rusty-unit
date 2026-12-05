@@ -54,8 +54,16 @@ pub struct SearchOptions {
 #[serde(deny_unknown_fields)]
 struct EnumMethodCheck {
     variant: String,
-    argument: i32,
-    expect: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argument: Option<i32>,
+    expect: EnumMethodExpectation,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum EnumMethodExpectation {
+    U8(u8),
+    Variant(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,7 +124,11 @@ pub struct Candidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_result: Option<ResultExpectation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_u8: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_variant: Option<String>,
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
@@ -136,7 +148,13 @@ struct SavedProgram {
 
 impl Candidate {
     fn has_expectation(&self) -> bool {
-        self.expected_result.is_some() || self.expected_u8.is_some()
+        self.expected_result.is_some()
+            || self.expected_text.is_some()
+            || self.has_enum_expectation()
+    }
+
+    fn has_enum_expectation(&self) -> bool {
+        self.expected_u8.is_some() || self.expected_variant.is_some()
     }
 
     fn expected_calls(&self) -> &[String] {
@@ -623,6 +641,9 @@ pub fn search_with_options(
         let duration_checked = corpus
             .get(name)
             .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_duration));
+        let text_checked = corpus
+            .get(name)
+            .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_text));
         if duration_checked && !mir.duration_result_string_targets.contains(name) {
             return Err(format!(
                 "parser corpus target {name} must return Result<Duration, _> to check a duration"
@@ -633,12 +654,19 @@ pub fn search_with_options(
                 "parser corpus target {name} must return a standard Result to use an expectation"
             ));
         }
+        if text_checked && !mir.cow_str_result_string_targets.contains(name) {
+            return Err(format!(
+                "parser corpus target {name} must return Result<Cow<str>, _> to check text"
+            ));
+        }
         signatures.insert(
             name.clone(),
             Signature {
                 parameters: layout.clone(),
                 output: if duration_checked {
                     Output::ResultDuration
+                } else if text_checked {
+                    Output::ResultCowStr
                 } else if checked {
                     Output::ResultStatus
                 } else {
@@ -673,13 +701,14 @@ pub fn search_with_options(
         if !source.starts_with(&work) {
             return Err("analysis source is outside the crate copy".into());
         }
-        let [first, second] = signature.parameters.as_slice() else {
-            return Err("invalid enum target signature".into());
-        };
-        match (first, second) {
-            (ValueType::UnitEnum(ty), ValueType::I32)
-            | (ValueType::I32, ValueType::UnitEnum(ty))
-                if (1..=32).contains(&ty.variants.len()) => {}
+        match (signature.parameters.as_slice(), &signature.output) {
+            ([ValueType::UnitEnum(ty)], Output::CheckableEnum)
+            | ([ValueType::UnitEnum(ty), ValueType::I32], Output::CheckableU8)
+            | (
+                [ValueType::UnitEnum(ty), ValueType::I32]
+                | [ValueType::I32, ValueType::UnitEnum(ty)],
+                Output::Unit | Output::DiscardOnly,
+            ) if (1..=32).contains(&ty.variants.len()) => {}
             _ => return Err("invalid enum target signature".into()),
         }
         signatures.insert(name.clone(), signature.clone());
@@ -953,7 +982,8 @@ pub fn search_with_options(
                 checks.len()
             ));
         }
-        let [ValueType::UnitEnum(ty), ValueType::I32] = functions[index].layout.as_slice() else {
+        let signature = &mir.enum_method_targets[name];
+        let Some(ValueType::UnitEnum(ty)) = signature.parameters.first() else {
             return Err(format!("invalid enum method signature for {name}"));
         };
         let checked_inputs = checks
@@ -966,7 +996,18 @@ pub fn search_with_options(
                     .ok_or_else(|| {
                         format!("unknown variant {} for enum method {name}", check.variant)
                     })?;
-                Ok(([variant as i32, check.argument], check.expect))
+                let inputs = match (&signature.output, check.argument, &check.expect) {
+                    (Output::CheckableU8, Some(argument), EnumMethodExpectation::U8(_)) => {
+                        vec![variant as i32, argument]
+                    }
+                    (Output::CheckableEnum, None, EnumMethodExpectation::Variant(expected))
+                        if ty.variants.contains(expected) => vec![variant as i32],
+                    (Output::CheckableEnum, None, EnumMethodExpectation::Variant(expected)) => {
+                        return Err(format!("unknown expected variant {expected} for enum method {name}"));
+                    }
+                    _ => return Err(format!("enum method check for {name} does not match the argument and result types")),
+                };
+                Ok((inputs, &check.expect))
             })
             .collect::<Result<Vec<_>>>()?;
         enum_checks.insert(name.as_str(), checked_inputs);
@@ -1082,7 +1123,8 @@ pub fn search_with_options(
         let id = index as u64 + 1;
         let target_index = index % functions.len();
         let visit = index / functions.len();
-        let (string_argument, expected_result) = if target.layout.as_slice() == [ValueType::Str] {
+        let (string_argument, parser_expectation) = if target.layout.as_slice() == [ValueType::Str]
+        {
             let (input, expected) = seeding::parser_input(
                 corpus.get(&target.name).map(Vec::as_slice),
                 config.seed,
@@ -1147,20 +1189,42 @@ pub fn search_with_options(
             None
         };
         let (program, arguments, parent_id) = if let Some(input) = string_argument {
-            let program = match expected_result {
-                Some(expected) => TestCase::from_checked_string_input(
-                    &target.name,
-                    input.into(),
-                    expected,
-                    &signatures,
-                )?,
+            let program = match parser_expectation {
+                Some(seeding::ParserExpectation::Result(expected)) => {
+                    TestCase::from_checked_string_input(
+                        &target.name,
+                        input.into(),
+                        *expected,
+                        &signatures,
+                    )?
+                }
+                Some(seeding::ParserExpectation::Text { text }) => {
+                    TestCase::from_checked_text_input(
+                        &target.name,
+                        input.into(),
+                        text.clone(),
+                        &signatures,
+                    )?
+                }
                 None => TestCase::from_string_input(&target.name, input.into(), &signatures)?,
             };
             (program, Vec::new(), None)
         } else if let Some((inputs, expected)) = enum_check {
-            let program =
-                TestCase::from_checked_enum_method(&target.name, inputs, *expected, &signatures)?;
-            (program, inputs.to_vec(), None)
+            let program = match expected {
+                EnumMethodExpectation::U8(expected) => TestCase::from_checked_enum_method(
+                    &target.name,
+                    inputs,
+                    *expected,
+                    &signatures,
+                )?,
+                EnumMethodExpectation::Variant(expected) => TestCase::from_checked_enum_transition(
+                    &target.name,
+                    inputs,
+                    expected,
+                    &signatures,
+                )?,
+            };
+            (program, inputs.clone(), None)
         } else if let Some(parent_index) = parent_index {
             let parent = &candidates[parent_index];
             let parent_program = &programs[parent_index].program;
@@ -1251,13 +1315,25 @@ pub fn search_with_options(
             target.method_chain.clone()
         };
         programs.push(SavedProgram { id, program });
+        let (expected_u8, expected_variant) = match enum_check.map(|(_, expected)| expected) {
+            Some(EnumMethodExpectation::U8(value)) => (Some(*value), None),
+            Some(EnumMethodExpectation::Variant(variant)) => (None, Some(variant.clone())),
+            None => (None, None),
+        };
+        let (expected_result, expected_text) = match parser_expectation {
+            Some(seeding::ParserExpectation::Result(value)) => (Some(*value), None),
+            Some(seeding::ParserExpectation::Text { text }) => (None, Some(text.clone())),
+            None => (None, None),
+        };
         candidates.push(Candidate {
             id,
             function: target.name.clone(),
             arguments,
             string_argument: string_argument.map(str::to_owned),
             expected_result,
-            expected_u8: enum_check.map(|(_, expected)| *expected),
+            expected_text,
+            expected_u8,
+            expected_variant,
             source: target
                 .source
                 .strip_prefix(&work)
@@ -1333,9 +1409,24 @@ pub fn search_with_options(
                         output.join("evaluations.json").display()
                     ));
                 }
-                let expected = candidate.expected_result.expect("checked candidate");
+                if let Some(expected) = &candidate.expected_variant {
+                    return Err(format!(
+                        "enum method check for {} did not pass (expected variant {expected}, case_{}); inspect {}",
+                        candidate.function,
+                        candidate.id,
+                        output.join("evaluations.json").display()
+                    ));
+                }
+                let expected = if let Some(text) = &candidate.expected_text {
+                    format!("text {text:?}")
+                } else {
+                    format!(
+                        "{:?}",
+                        candidate.expected_result.expect("checked candidate")
+                    )
+                };
                 return Err(format!(
-                    "parser check for {} with input {:?} did not pass (expected {expected:?}, case_{}); inspect {}",
+                    "parser check for {} with input {:?} did not pass (expected {expected}, case_{}); inspect {}",
                     candidate.function,
                     candidate.string_argument.as_deref().unwrap_or_default(),
                     candidate.id,
@@ -1446,6 +1537,11 @@ impl ProgramCatalogs<'_> {
                 (schema_version >= 9 || signature.output != Output::ResultStatus)
                     && (schema_version >= 10 || signature.output != Output::ResultDuration)
                     && (schema_version >= 12 || signature.output != Output::CheckableU8)
+                    && (schema_version >= 13
+                        || !matches!(
+                            signature.output,
+                            Output::CheckableEnum | Output::ResultCowStr
+                        ))
                     && signature.parameters.iter().all(|ty| match ty {
                         ValueType::GenericStruct(_) => schema_version >= 6,
                         ValueType::Str => schema_version >= 8,

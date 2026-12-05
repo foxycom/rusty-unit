@@ -253,6 +253,7 @@ pub(crate) enum StringReturn {
     Opaque,
     Result,
     DurationResult,
+    CowStrResult,
 }
 
 /// Native parser discovery does not need to represent a discarded return type
@@ -281,6 +282,11 @@ pub(crate) fn string_target(
                 if tcx.is_diagnostic_item(Symbol::intern("Duration"), payload.did()))
             {
                 StringReturn::DurationResult
+            } else if matches!(args.type_at(0).kind(), TyKind::Adt(payload, payload_args)
+                if tcx.is_diagnostic_item(Symbol::intern("Cow"), payload.did())
+                    && payload_args.type_at(1) == tcx.types.str_)
+            {
+                StringReturn::CowStrResult
             } else {
                 StringReturn::Result
             }
@@ -364,7 +370,7 @@ fn unit_enum(tcx: TyCtxt<'_>, id: DefId) -> Option<UnitEnum> {
     Some(UnitEnum { path, variants })
 }
 
-/// Public inherent `fn(self, i32) -> u8` on a local unit enum.
+/// Public inherent `fn(self, i32) -> u8` or `fn(self) -> Self` on a local unit enum.
 pub(crate) fn enum_method_target(
     tcx: TyCtxt<'_>,
     item: &ImplItem<'_>,
@@ -398,23 +404,27 @@ pub(crate) fn enum_method_target(
     let sig = tcx
         .normalize_erasing_regions(env, tcx.fn_sig(id).instantiate_identity())
         .skip_binder();
-    if sig.abi() != rustc_abi::ExternAbi::Rust
-        || sig.c_variadic()
-        || sig.inputs() != [owner, tcx.types.i32]
-        || sig.output() != tcx.types.u8
-    {
+    if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
         return None;
     }
+    let output = if sig.inputs() == [owner, tcx.types.i32] && sig.output() == tcx.types.u8 {
+        Output::CheckableU8
+    } else if sig.inputs() == [owner] && sig.output() == owner {
+        Output::CheckableEnum
+    } else {
+        return None;
+    };
     let ty = unit_enum(tcx, def.did())?;
     let method = item.ident.name.as_str();
     if !valid_path(method) {
         return None;
     }
     let name = format!("{}::{method}", ty.path);
-    let signature = Signature {
-        parameters: vec![ValueType::UnitEnum(ty), ValueType::I32],
-        output: Output::CheckableU8,
-    };
+    let mut parameters = vec![ValueType::UnitEnum(ty)];
+    if output == Output::CheckableU8 {
+        parameters.push(ValueType::I32);
+    }
+    let signature = Signature { parameters, output };
     Some((name, source_path(tcx, item.span).ok()?, signature))
 }
 

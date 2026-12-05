@@ -2,5 +2,11 @@
   "month::Month::length": [
     { "variant": "February", "argument": 2023, "expect": 28 },
     { "variant": "February", "argument": 2024, "expect": 29 }
+  ],
+  "month::Month::next": [
+    { "variant": "December", "expect": "January" }
+  ],
+  "month::Month::previous": [
+    { "variant": "January", "expect": "December" }
   ]
 }

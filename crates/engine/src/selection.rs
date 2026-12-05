@@ -52,7 +52,7 @@ impl Selection {
             }
             self.covered.extend(result.covered_goals());
             // These inputs are paired with user-supplied results, not mutation parents.
-            if candidate.expected_u8.is_some() {
+            if candidate.has_enum_expectation() {
                 continue;
             }
             self.members

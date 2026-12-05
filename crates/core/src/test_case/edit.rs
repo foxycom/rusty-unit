@@ -118,7 +118,9 @@ impl Statement {
         match self {
             Self::Call { function, .. }
             | Self::AssertResult { function, .. }
+            | Self::AssertText { function, .. }
             | Self::AssertU8 { function, .. }
+            | Self::AssertEnum { function, .. }
             | Self::GenericCall { function, .. }
             | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
             Self::GenericAssociatedCall {
@@ -143,7 +145,9 @@ impl Statement {
             Self::BeginScope
             | Self::EndScope
             | Self::AssertResult { .. }
-            | Self::AssertU8 { .. } => None,
+            | Self::AssertText { .. }
+            | Self::AssertU8 { .. }
+            | Self::AssertEnum { .. } => None,
         }
     }
 
@@ -167,9 +171,12 @@ impl Statement {
             }
             Self::Call { arguments, .. }
             | Self::GenericCall { arguments, .. }
-            | Self::AssertU8 { arguments, .. } => arguments.iter().any(|id| values.contains(id)),
+            | Self::AssertU8 { arguments, .. }
+            | Self::AssertEnum { arguments, .. } => arguments.iter().any(|id| values.contains(id)),
             Self::Borrow { source, .. } => values.contains(source),
-            Self::AssertResult { argument, .. } => values.contains(argument),
+            Self::AssertResult { argument, .. } | Self::AssertText { argument, .. } => {
+                values.contains(argument)
+            }
             Self::BeginScope
             | Self::EndScope
             | Self::Literal { .. }
@@ -187,8 +194,10 @@ impl Statement {
             Self::Literal { result, .. }
             | Self::StringLiteral { result, .. }
             | Self::EnumVariant { result, .. } => shift(result)?,
-            Self::AssertResult { argument, .. } => shift(argument)?,
-            Self::AssertU8 { arguments, .. } => {
+            Self::AssertResult { argument, .. } | Self::AssertText { argument, .. } => {
+                shift(argument)?
+            }
+            Self::AssertU8 { arguments, .. } | Self::AssertEnum { arguments, .. } => {
                 for id in arguments {
                     shift(id)?;
                 }

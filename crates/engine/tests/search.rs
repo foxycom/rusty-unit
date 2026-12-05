@@ -205,6 +205,74 @@ fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
 }
 
 #[test]
+fn parser_text_checks_require_standard_cow_and_compare_the_whole_payload() {
+    let fixture = Fixture::new(
+        r#"
+use std::borrow::Cow;
+
+pub fn unescape(input: &str) -> Result<Cow<'_, str>, ()> {
+    if input.starts_with('!') {
+        Err(())
+    } else if input.contains("&amp;") {
+        Ok(Cow::Owned(input.replace("&amp;", "&")))
+    } else {
+        Ok(Cow::Borrowed(input))
+    }
+}
+pub fn bytes(input: &str) -> Result<Cow<'_, [u8]>, ()> { Ok(Cow::Borrowed(input.as_bytes())) }
+"#,
+    );
+    let corpus = fixture.0.join("text.json");
+    let run = |run_name, checks: serde_json::Value| {
+        fs::write(&corpus, serde_json::to_vec(&checks).unwrap()).unwrap();
+        let mut config = fixture.config(run_name);
+        config.samples = 8;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::RandomSearch,
+            rusty_unit_engine::SearchOptions {
+                parser_corpus: Some(corpus.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let checks = serde_json::json!({"unescape": [
+        {"input": "a &amp; b", "expect": {"text": "a & b"}},
+        {"input": "é\n", "expect": {"text": "é\n"}},
+        {"input": "!", "expect": "err"}
+    ]});
+    let summary = run("correct-text", checks).unwrap();
+    assert_eq!(summary.schema_version, 13);
+    let output = fixture.0.join("correct-text");
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    let checks: Vec<_> = summary
+        .archive
+        .iter()
+        .filter(|case| case.expected_result.is_some() || case.expected_text.is_some())
+        .collect();
+    assert_eq!(checks.len(), 3);
+    for case in checks {
+        assert!(replay.contains(&format!("rusty_tests::case_{} ... ok", case.id)));
+    }
+    let wrong = serde_json::json!({"unescape": [
+        {"input": "a &amp; b", "expect": {"text": "a &amp; b"}}
+    ]});
+    assert!(
+        run("wrong-text", wrong)
+            .unwrap_err()
+            .contains("expected text")
+    );
+    assert!(!fixture.0.join("wrong-text/archive-import.json").exists());
+    let bytes = serde_json::json!({"bytes": [{"input": "a", "expect": {"text": "a"}}]});
+    assert!(
+        run("bytes", bytes)
+            .unwrap_err()
+            .contains("must return Result<Cow<str>, _>")
+    );
+    assert!(!fixture.0.join("bytes/evaluations.json").exists());
+}
+
+#[test]
 fn parser_duration_checks_compare_exact_payloads_and_require_the_standard_type() {
     let fixture = Fixture::new(
         r#"
@@ -698,6 +766,100 @@ mod calendar {
     assert!(fixture.0.join("wrong/evaluations.json").exists());
     assert!(!fixture.0.join("wrong/archive-import.json").exists());
     assert!(!fixture.0.join("wrong/summary.json").exists());
+}
+
+#[test]
+fn enum_transitions_assert_variants_without_partial_eq() {
+    let fixture = Fixture::new(
+        r#"
+mod calendar {
+    pub enum Month { January, December }
+    pub enum Other { January, December }
+    impl Month {
+        pub fn next(self) -> Self {
+            match self { Self::January => Self::December, Self::December => Self::January }
+        }
+        pub fn previous(self) -> Self { self.next() }
+        pub fn different(self) -> Other { Other::January }
+    }
+}
+"#,
+    );
+    let corpus = fixture.0.join("transitions.json");
+    let run = |name, checks: serde_json::Value| {
+        fs::write(&corpus, serde_json::to_vec(&checks).unwrap()).unwrap();
+        let mut config = fixture.config(name);
+        config.samples = 8;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::DynaMosa,
+            rusty_unit_engine::SearchOptions {
+                enum_method_checks: Some(corpus.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let next = "calendar::Month::next";
+    let previous = "calendar::Month::previous";
+    let checks = serde_json::json!({
+        next: [{"variant": "December", "expect": "January"}],
+        previous: [{"variant": "January", "expect": "December"}]
+    });
+    let summary = run("transitions", checks).unwrap();
+    assert_eq!(summary.schema_version, 13);
+    assert!(
+        summary
+            .candidates
+            .iter()
+            .all(|case| case.function == next || case.function == previous)
+    );
+    let checks: Vec<_> = summary
+        .archive
+        .iter()
+        .filter_map(|case| {
+            Some((
+                case.id,
+                case.function.as_str(),
+                case.expected_variant.as_deref()?,
+            ))
+        })
+        .collect();
+    assert_eq!(checks, [(1, next, "January"), (2, previous, "December")]);
+    let output = fixture.0.join("transitions");
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    for (id, _, _) in checks {
+        assert!(replay.contains(&format!("rusty_tests::case_{id} ... ok")));
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("archive-import.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["modules"]["src/lib.rs"]["behavior_checks"],
+        serde_json::json!([1, 2])
+    );
+    let wrong = serde_json::json!({next: [{"variant": "December", "expect": "December"}]});
+    assert!(
+        run("wrong-transition", wrong)
+            .unwrap_err()
+            .contains("expected variant December")
+    );
+    assert!(
+        !fixture
+            .0
+            .join("wrong-transition/archive-import.json")
+            .exists()
+    );
+    let unknown = serde_json::json!({next: [{"variant": "December", "expect": "April"}]});
+    assert!(
+        run("unknown-transition", unknown)
+            .unwrap_err()
+            .contains("unknown expected variant April")
+    );
+    assert!(
+        !fixture
+            .0
+            .join("unknown-transition/evaluations.json")
+            .exists()
+    );
 }
 
 #[test]

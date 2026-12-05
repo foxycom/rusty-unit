@@ -493,18 +493,30 @@ features and budgets of 48, 48 and 96 candidates respectively. Its combined
 how many archived tests passed without instrumentation. Each run also retains
 the raw diagnostics and the archive import manifest.
 
+The manual [Real crate replay workflow](.github/workflows/real-crates.yml)
+fetches checksum-pinned release archives and their locked dependencies, runs
+the same Make target offline, and uploads the combined report. Failed checks,
+missing archived expectations or replay failures fail the job. Measured
+coverage is reported, not used as a CI threshold.
+
 | Release | Normal-flow blocks in selected bodies | Uninstrumented replay |
 | --- | ---: | ---: |
 | Quick-XML 0.42.0 | 41/53 | 7 passed |
-| Time 0.3.55 | 6/6 | 3 passed |
+| Time 0.3.55 | 36/56 | 25 passed |
 | Humantime 2.4.0 | 171/179 | 28 passed |
 
-The [Time checks](experiments/time-enum-method-checks.json) exercise
-`Month::length(self, i32) -> u8` and require that February has 28 days in
-2023 and 29 in 2024. The compiler supplies the method and enum variant facts;
-the expected values are supplied by the corpus. IR v12 keeps both assertions
-in the archive even when one adds no new block coverage. Borrowed receivers,
+The [Quick-XML checks](experiments/quick-xml-expectations.json) now assert that
+`unescape("a &amp; b")` returns the exact text `a & b`, not just `Ok`.
+The [Time checks](experiments/time-enum-method-checks.json) keep the two
+February assertions and also pin `Month::next(December)` to January and
+`Month::previous(January)` to December. The compiler verifies the return
+types. IR v13 stores the exact text and variant assertions, which are kept
+in the archive even when they add no new block coverage. Borrowed receivers,
 trait methods and wider return-value support remain separate.
+
+Time's block total grows from 6 to 56 because the run now includes the
+`next` and `previous` bodies on both `Month` and `Weekday`; the two totals
+describe different sets of functions.
 
 ## Deferred decision: serverless experiment storage
 

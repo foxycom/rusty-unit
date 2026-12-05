@@ -1,0 +1,42 @@
+name: Real crate replay
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain and components
+        run: rustup show active-toolchain
+      - name: Prepare pinned crate releases and locked dependencies
+        shell: bash
+        run: |
+          crates_dir="$RUNNER_TEMP/rusty-unit-releases"
+          mkdir -p "$crates_dir"
+          while read -r name version sha256; do
+            archive="$crates_dir/$name-$version.crate"
+            curl --fail --silent --show-error --retry 3 \
+              "https://static.crates.io/crates/$name/$name-$version.crate" -o "$archive"
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$crates_dir"
+            cargo fetch --locked --manifest-path "$crates_dir/$name-$version/Cargo.toml"
+          done <<'RELEASES'
+          quick-xml 0.42.0 41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b
+          time 0.3.55 cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134
+          humantime 2.4.0 15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15
+          RELEASES
+          cargo fetch --locked
+      - name: Generate and replay tests offline
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: make real-crates CRATES_DIR="$RUNNER_TEMP/rusty-unit-releases"
+      - name: Upload replay report
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-crate-replay-report
+          path: compiler/driver/target/real-crates.*/replay-report.json
+          if-no-files-found: error

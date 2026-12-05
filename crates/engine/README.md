@@ -62,13 +62,13 @@ Other parameter types and statically detected nonterminating regions are skipped
 The parser mode additionally handles public free functions with exactly one
 shared `&str` argument, including callable paths in modules. The result is
 discarded unless a configured check asserts the variant of a standard
-`Result` or the exact value of a standard `Duration` success payload.
+`Result` or the exact value of a standard `Duration` or `Cow<str>` success payload.
 Free functions accessible from the crate root can also take one `i32` and
 one local, non-generic enum with 1–32 unit variants, in either order. The
 driver checks the definition paths and variant forms. The engine selects
 variant names by zero-based declaration index, not by discriminant, and
 discards the function's return value. Public inherent methods on the same
-enums are supported only in the form `fn(self, i32) -> u8`. The receiver is
+enums are supported only as `fn(self, i32) -> u8` or `fn(self) -> Self`. The receiver is
 passed by value; borrowed receivers, trait methods, data-carrying enums and
 cross-crate enums remain outside the slice.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
@@ -120,15 +120,20 @@ Specify normalized values: `seconds` is an unsigned 64-bit integer and
 corpus, not from observed output. Checks run once before ordinary inputs for that target, must
 fit in the requested sample budget, and are included in the exported archive
 even when they add no coverage. If a checked case panics or the expected
-variant does not match, the run fails and retains diagnostics instead of
+result does not match, the run fails and retains diagnostics instead of
 publishing a successful archive. A checked-only list falls back to the
 built-in corpus after its required checks. Variant-only checks use IR v9;
 exact duration checks use IR v10.
 
+For `Result<Cow<'_, str>, _>`, use `{"input":"a &amp; b","expect":{"text":"a & b"}}`
+to check the entire success payload (IR v13). This works with both borrowed
+and owned text and fails on `Err` as well as on unexpected text. Byte slices,
+other success types and custom lookalikes are not accepted as text targets.
+
 ### Exact enum-method checks
 
-Pass `--enum-method-checks PATH` to pin named enum variants and integer
-arguments to explicit expected `u8` results. Keys are crate-relative method
+Pass `--enum-method-checks PATH` to pin a named receiver variant and any integer
+argument to an explicit return value. Keys are crate-relative method
 paths matched against the compiler's catalog, not arbitrary Rust expressions:
 
 ```json
@@ -136,6 +141,9 @@ paths matched against the compiler's catalog, not arbitrary Rust expressions:
   "month::Month::length": [
     { "variant": "February", "argument": 2023, "expect": 28 },
     { "variant": "February", "argument": 2024, "expect": 29 }
+  ],
+  "month::Month::next": [
+    { "variant": "December", "expect": "January" }
   ]
 }
 ```
@@ -145,8 +153,11 @@ Unknown targets or variants and budgets that cannot fit all checks are rejected
 before execution. Checked cases contribute coverage but are never used as
 mutation or crossover parents. Every passing check is archived, even if it
 adds no coverage. A mismatch fails the run and retains its evaluation logs.
-IR v12 records the verified result type and the exact assertion; this feature
-does not infer expectations or enable general numeric return-value chains.
+For `fn(self) -> Self`, omit `argument` and name the expected variant of the
+same enum. Variant matching does not require the enum to implement `PartialEq`
+or `Debug`.
+IR v12 records exact `u8` assertions; IR v13 records exact variant assertions.
+These checks do not infer expectations or enable general return-value chains.
 
 ### Constant seeding
 
@@ -300,7 +311,8 @@ graphs remain outside dynamic activation.
   use IR v5 and the typed generic catalog; generic struct construction uses
   IR v6, associated calls on generic owners use IR v7, and string literals use
   IR v8. Explicit parser variant and duration checks use IR v9 and v10;
-  fieldless enum variants use IR v11, and checkable enum methods use IR v12.
+  fieldless enum variants use IR v11, checkable `u8` methods use IR v12,
+  and exact text and enum transitions use IR v13.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this

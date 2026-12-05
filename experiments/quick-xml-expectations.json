@@ -1,6 +1,6 @@
 {
   "escape::unescape": [
-    { "input": "a &amp; b", "expect": "ok" },
+    { "input": "a &amp; b", "expect": { "text": "a & b" } },
     { "input": "&not_an_xml_entity;", "expect": "err" },
     "&lt;tag&gt;",
     "&#x41;",

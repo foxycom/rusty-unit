@@ -18,7 +18,14 @@ pub(super) enum ParserInput {
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckedInput {
     input: String,
-    expect: ResultExpectation,
+    expect: ParserExpectation,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum ParserExpectation {
+    Result(ResultExpectation),
+    Text { text: String },
 }
 
 impl ParserInput {
@@ -30,16 +37,26 @@ impl ParserInput {
         matches!(
             self,
             Self::Checked(CheckedInput {
-                expect: ResultExpectation::Duration { .. },
+                expect: ParserExpectation::Result(ResultExpectation::Duration { .. }),
                 ..
             })
         )
     }
 
-    fn case(&self) -> (&str, Option<ResultExpectation>) {
+    pub(super) fn expects_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Checked(CheckedInput {
+                expect: ParserExpectation::Text { .. },
+                ..
+            })
+        )
+    }
+
+    fn case(&self) -> (&str, Option<&ParserExpectation>) {
         match self {
             Self::Plain(input) => (input, None),
-            Self::Checked(case) => (&case.input, Some(case.expect)),
+            Self::Checked(case) => (&case.input, Some(&case.expect)),
         }
     }
 }
@@ -49,7 +66,7 @@ pub(super) fn parser_input(
     inputs: Option<&[ParserInput]>,
     seed: u64,
     visit: usize,
-) -> (&str, Option<ResultExpectation>) {
+) -> (&str, Option<&ParserExpectation>) {
     const CORPUS: &[&str] = &[
         "",
         " ",
