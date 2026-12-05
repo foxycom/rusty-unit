@@ -64,6 +64,16 @@ fn real_search_is_reproducible_preserves_sources_and_rejects_panicking_tests() {
     );
     assert!(!fixture.0.join("input/target").exists());
     assert!(fixture.0.join("first/summary.json").is_file());
+    let ir: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.0.join("first/test-cases.json")).unwrap())
+            .unwrap();
+    let signatures: rusty_unit_core::test_case::Signatures =
+        serde_json::from_value(ir["signatures"].clone()).unwrap();
+    for case in ir["cases"].as_array().unwrap() {
+        let program: rusty_unit_core::test_case::TestCase =
+            serde_json::from_value(case["program"].clone()).unwrap();
+        program.validate(&signatures).unwrap();
+    }
     assert!(!fixture.0.join("first/crate/src/rusty_monitor.rs").exists());
     assert!(
         search(fixture.config("first"))
@@ -92,4 +102,79 @@ fn timeout_stops_the_generated_test_process_group() {
     let error = search(config).err().unwrap();
     assert!(error.contains("timeout"), "{error}");
     assert!(started.elapsed().as_secs() < 15);
+}
+
+#[test]
+fn typed_return_value_chain_compiles_and_executes() {
+    use rusty_unit_core::test_case::{
+        Literal, Output, ScalarType as Ty, Signature, Signatures, Statement as S, TestCase,
+        ValueId as V,
+    };
+    let signatures: Signatures = [
+        (
+            "identity".into(),
+            Signature {
+                parameters: vec![Ty::I32],
+                output: Output::Value(Ty::I32),
+            },
+        ),
+        (
+            "positive".into(),
+            Signature {
+                parameters: vec![Ty::I32],
+                output: Output::Value(Ty::Bool),
+            },
+        ),
+        (
+            "consume".into(),
+            Signature {
+                parameters: vec![Ty::Bool],
+                output: Output::Unit,
+            },
+        ),
+    ]
+    .into();
+    let program = TestCase {
+        schema_version: 1,
+        statements: vec![
+            S::Literal {
+                result: V(0),
+                value: Literal::I32(7),
+            },
+            S::Call {
+                function: "identity".into(),
+                arguments: vec![V(0)],
+                result: Some(V(1)),
+            },
+            S::Call {
+                function: "positive".into(),
+                arguments: vec![V(1)],
+                result: Some(V(2)),
+            },
+            S::Call {
+                function: "consume".into(),
+                arguments: vec![V(2)],
+                result: None,
+            },
+        ],
+    };
+    let source = format!(
+        "fn identity(x:i32)->i32 {{x}}\nfn positive(x:i32)->bool {{x>0}}\nfn consume(x:bool) {{assert!(x);}}\n#[test] fn chain() {{ {} }}",
+        program.render_rust(&signatures).unwrap()
+    );
+    let fixture = Fixture::new(&source);
+    let output = std::process::Command::new("cargo")
+        .args(["test", "--offline", "--lib"])
+        .current_dir(fixture.0.join("input"))
+        .env("RUSTUP_TOOLCHAIN", rusty_unit_engine::toolchain())
+        .env("CARGO_TARGET_DIR", fixture.0.join("target"))
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

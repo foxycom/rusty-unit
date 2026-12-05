@@ -6,3 +6,4 @@ pub mod graph;
 pub mod mir_model;
 pub mod model;
 pub mod report;
+pub mod test_case;

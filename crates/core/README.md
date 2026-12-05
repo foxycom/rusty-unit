@@ -7,6 +7,7 @@ native Rust engine:
 - Control-dependence graph analysis.
 - Exact i32 branch-distance arithmetic.
 - Trace parsing and conservative branch-goal fitness.
+- Validated scalar test-case IR, signatures, value IDs and Rust rendering.
 
 This crate has no `rustc_private`, compiler libraries, build script, Java, or
 database dependencies. Its only direct dependency is Serde. It is tested with the
@@ -22,5 +23,11 @@ cargo test --locked -p rusty-unit-core
 standalone monitor under the name `branch_distance.rs`, so runtime and host use
 the same arithmetic implementation without a runtime Cargo dependency.
 
-Extraction preserves the existing serialization contracts and behavior. It does
-not implement a production test generator or change experiment storage.
+The initial test-case IR accepts i32/bool literals and typed function calls with
+optional scalar result bindings. It rejects undefined/redefined values, wrong
+argument types/counts, unknown/invalid paths and unsupported result bindings
+before rendering Rust. All current values are Copy scalars; structs, references,
+moves, methods and generics are not represented yet. Unknown return types can
+only be discarded, never bound under a fabricated scalar type.
+
+This does not change the existing HIR/MIR contracts or experiment storage.

@@ -47,6 +47,10 @@ crate code and is not a security sandbox. Windows execution is not supported yet
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
+- `test-cases.json`: versioned typed scalar programs derived from those candidates
+  and the analyzed signature catalog. The engine validates and renders this IR
+  for both instrumented candidates and archived tests; raw source snippets are
+  not accepted as test statements. This artifact does not alter summary schema 1.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this

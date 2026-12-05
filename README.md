@@ -37,8 +37,11 @@ Additional targets: `make test-core`, `make analyze-example`, `make feedback-exa
 
 The first engine supports dependency-free standalone libraries and crate-root free
 functions with i32 parameters. It is a bounded random-search baseline, not DynaMOSA.
-Generated tests do not infer assertions. See the [engine guide](crates/engine/README.md)
-for limits, logs, replay, timeouts and output details.
+Generated tests do not infer assertions.
+The engine now lowers calls through a validated scalar test-case IR and saves the
+derived programs in `test-cases.json`; multi-statement/struct search is future work.
+See the [engine guide](crates/engine/README.md) for limits, logs, replay, timeouts
+and output details.
 
 ## References and remaining work
 

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use rusty_unit_core::test_case::{Output, ScalarType, Signature, Signatures, TestCase};
 use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -211,6 +212,7 @@ pub fn search(config: Config) -> Result<Summary> {
         return Err("incompatible MIR analysis".into());
     }
     let mut functions = Vec::new();
+    let mut signatures = Signatures::new();
     let mut skipped = Vec::new();
     for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
         let Some(function) = callable.get("Function") else {
@@ -248,6 +250,19 @@ pub fn search(config: Config) -> Result<Summary> {
             source,
             arity: params.len(),
         });
+        let output = match &function["return_type"] {
+            Value::Null => Output::Unit,
+            value if *value == json!({"Prim":{"Int":"I32"}}) => Output::Value(ScalarType::I32),
+            value if *value == json!({"Prim":"Bool"}) => Output::Value(ScalarType::Bool),
+            _ => Output::DiscardOnly,
+        };
+        signatures.insert(
+            name.into(),
+            Signature {
+                parameters: vec![ScalarType::I32; params.len()],
+                output,
+            },
+        );
     }
     if functions.is_empty() {
         return Err("no supported free functions with i32 parameters".into());
@@ -298,7 +313,30 @@ pub fn search(config: Config) -> Result<Summary> {
             }
         })
         .collect();
-    write_tests(&originals, &library_source, &work, &candidates, true)?;
+    let programs = candidates
+        .iter()
+        .map(|case| {
+            let program = TestCase::i32_call(&case.function, &case.arguments)?;
+            program.validate(&signatures)?;
+            Ok(json!({"id": case.id, "program": program}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    fs::write(
+        output.join("test-cases.json"),
+        serde_json::to_vec_pretty(&json!({
+            "schema_version": 1, "signatures": &signatures, "cases": programs
+        }))
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    write_tests(
+        &originals,
+        &library_source,
+        &work,
+        &candidates,
+        &signatures,
+        true,
+    )?;
     let trace = output.join("traces.txt");
     let status = runner.execute(
         "execution",
@@ -391,7 +429,14 @@ pub fn search(config: Config) -> Result<Summary> {
             archive.push(candidate.clone());
         }
     }
-    write_tests(&originals, &library_source, &work, &archive, false)?;
+    write_tests(
+        &originals,
+        &library_source,
+        &work,
+        &archive,
+        &signatures,
+        false,
+    )?;
     // These files were exclusively created by this run after collision checks.
     fs::remove_file(runtime_dir.join("rusty_monitor.rs")).map_err(|e| e.to_string())?;
     fs::remove_file(runtime_dir.join("branch_distance.rs")).map_err(|e| e.to_string())?;
@@ -436,6 +481,7 @@ fn write_tests(
     library: &Path,
     root: &Path,
     cases: &[Candidate],
+    signatures: &Signatures,
     instrumented: bool,
 ) -> Result<()> {
     for (file, original) in originals {
@@ -454,13 +500,9 @@ fn write_tests(
                 if instrumented {
                     text.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
                 }
-                let args = case
-                    .arguments
-                    .iter()
-                    .map(|v| format!("{v}_i32"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                text.push_str(&format!("let _ = crate::{}({args}); }}\n", case.function));
+                let program = TestCase::i32_call(&case.function, &case.arguments)?;
+                text.push_str(&program.render_rust(signatures)?);
+                text.push_str("}\n");
             }
             text.push_str("}\n");
         }
