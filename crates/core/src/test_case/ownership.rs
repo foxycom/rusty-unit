@@ -155,11 +155,15 @@ impl Ownership {
             ));
         }
         self.check(id, expected, Access::Move, index)?;
-        if let Some(name) = expected.owned_struct_key() {
-            if !structs.contains_key(name.as_ref()) {
-                return Err(format!("statement {index}: unknown struct type"));
-            }
-            // Until compiler trait facts are available, all structs are moved.
+        let named_struct = expected.owned_struct_key();
+        if named_struct
+            .as_ref()
+            .is_some_and(|name| !structs.contains_key(name.as_ref()))
+        {
+            return Err(format!("statement {index}: unknown struct type"));
+        }
+        // Do not assume that a named struct or enum implements Copy.
+        if named_struct.is_some() || matches!(expected, ValueType::UnitEnum(_)) {
             self.live.get_mut(&id).unwrap().moved = true;
         }
         Ok(())

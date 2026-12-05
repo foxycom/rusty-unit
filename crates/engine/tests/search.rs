@@ -178,6 +178,15 @@ fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
     assert_eq!(archive.matches("::core::result::Result::Err").count(), 1);
     let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
     assert!(replay.contains("3 passed; 0 failed"));
+    let import: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("archive-import.json")).unwrap()).unwrap();
+    assert_eq!(import["schema_version"], 1);
+    assert_eq!(import["package"], "engine-fixture");
+    assert_eq!(import["manifest"], "Cargo.toml");
+    assert_eq!(
+        import["modules"]["src/lib.rs"],
+        serde_json::json!({"behavior_checks": [1, 2, 3], "coverage_only": []})
+    );
 
     let (output, result) = run("budget", "2", checks);
     assert!(!result.status.success());
@@ -191,6 +200,7 @@ fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("expected Ok"));
     assert!(output.join("evaluations.json").exists());
+    assert!(!output.join("archive-import.json").exists());
     assert!(!output.join("summary.json").exists());
 }
 
@@ -416,6 +426,8 @@ fn workspace_does_not_follow_absolute_path_dependencies_outside_copy() {
 fn nested_parser_with_opaque_result_generates_and_replays_string_tests() {
     let fixture = Fixture::new(
         r#"
+#![deny(missing_docs)]
+//! Fixture with documentation required for exported items.
 mod parser;
 mod inaccessible {
     mod private {
@@ -425,7 +437,12 @@ mod inaccessible {
 "#,
     );
     let source = r#"
-pub enum ParseError { Invalid }
+/// Possible parser failures.
+pub enum ParseError {
+    /// The input did not match.
+    Invalid,
+}
+/// Parses the fixture's accepted inputs.
 pub fn parse(input: &str) -> Result<usize, ParseError> {
     if input == "\"quoted\"" {
         Ok(std::hint::black_box(1))
@@ -447,6 +464,9 @@ pub fn parse(input: &str) -> Result<usize, ParseError> {
     assert_eq!(summary.schema_version, 8);
     assert_eq!(summary.passed, 32);
     assert_eq!(summary.failed, 0);
+    let report: rusty_unit_core::report::SkipReport =
+        serde_json::from_slice(&fs::read(output.join("skipped.json")).unwrap()).unwrap();
+    assert!(!report.items.iter().any(|item| item.path == "parser::parse"));
     assert!(summary.candidates.iter().all(|candidate| {
         candidate.function == "parser::parse"
             && candidate.arguments.is_empty()
@@ -490,6 +510,84 @@ pub fn parse(input: &str) -> Result<usize, ParseError> {
             candidate.id
         )));
     }
+    assert_eq!(fs::read_to_string(input).unwrap(), source);
+}
+
+#[test]
+fn module_qualified_unit_enum_and_integer_generate_and_replay() {
+    use rusty_unit_core::test_case::{Signatures, Statement, TestCase};
+
+    let fixture = Fixture::new(
+        r#"
+#![no_std]
+#[cfg(test)]
+extern crate std;
+
+mod calendar {
+    pub enum Month { January = 1, February = 2, March = 3 }
+}
+pub use calendar::Month;
+pub mod util;
+"#,
+    );
+    let source = r#"
+pub const fn days(month: crate::Month, year: i32) -> u8 {
+    match month {
+        crate::Month::January => 31,
+        crate::Month::February if year % 4 == 0 => 29,
+        crate::Month::February => 28,
+        crate::Month::March => 31,
+    }
+}
+pub enum Data { Record(u8) }
+pub fn unsupported(value: Data, _: i32) -> u8 {
+    let Data::Record(value) = value;
+    value
+}
+"#;
+    let input = fixture.0.join("input/src/util.rs");
+    fs::write(&input, source).unwrap();
+    let config = fixture.config("enums");
+    let output = config.output.clone();
+    let summary = search(config).unwrap();
+    assert_eq!(summary.schema_version, 11);
+    assert_eq!(summary.passed, summary.candidates.len());
+    assert!(summary.covered_blocks > 0);
+    assert!(
+        summary
+            .candidates
+            .iter()
+            .all(|case| case.function == "util::days")
+    );
+    let ir: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("test-cases.json")).unwrap()).unwrap();
+    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
+    let mut variants = std::collections::BTreeSet::new();
+    for (saved, candidate) in ir["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&summary.candidates)
+    {
+        let mut program: TestCase = serde_json::from_value(saved["program"].clone()).unwrap();
+        program.validate(&signatures).unwrap();
+        let Statement::EnumVariant { ty, variant, .. } = &program.statements[0] else {
+            panic!("expected an enum variant");
+        };
+        assert_eq!(ty.path, "calendar::Month");
+        assert_eq!(*variant as i32, candidate.arguments[0]);
+        variants.insert(ty.variants[*variant].clone());
+        program.schema_version = 10;
+        assert!(program.validate(&signatures).is_err());
+    }
+    assert_eq!(variants.len(), 3);
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    for case in &summary.archive {
+        assert!(replay.contains(&format!("util::rusty_tests::case_{} ... ok", case.id)));
+    }
+    let archived = fs::read_to_string(output.join("generated-tests/src/util.rs")).unwrap();
+    assert!(archived.contains("crate::calendar::Month::"));
+    assert!(!archived.contains("rusty_monitor"));
     assert_eq!(fs::read_to_string(input).unwrap(), source);
 }
 
@@ -785,10 +883,56 @@ fn real_search_is_reproducible_preserves_sources_and_rejects_panicking_tests() {
 
 #[test]
 fn unsupported_signatures_are_explicit_and_never_execute() {
-    let fixture = Fixture::new("pub fn unsupported(x:&mut str)->bool { !x.is_empty() }");
+    let fixture = Fixture::new(
+        "pub fn unsupported(x:&mut str)->bool { !x.is_empty() }
+         pub struct Incomplete { pub value: i32 }
+         impl Incomplete { pub fn read(&self) -> i32 { self.value } }",
+    );
     let error = search(fixture.config("unsupported")).err().unwrap();
     assert!(error.contains("no supported"), "{error}");
-    assert!(!fixture.0.join("unsupported/execution.stdout").exists());
+    assert!(error.contains("unsupported parameter types"), "{error}");
+    let output = fixture.0.join("unsupported");
+    let report: rusty_unit_core::report::SkipReport =
+        serde_json::from_slice(&fs::read(output.join("skipped.json")).unwrap()).unwrap();
+    assert!(report.driver_report_available);
+    assert_eq!(report.name, "engine_fixture");
+    assert!(report.items.iter().any(|item| {
+        item.path == "unsupported" && item.reason == "unsupported parameter types"
+    }));
+    assert!(report.items.iter().any(|item| {
+        item.path == "Incomplete"
+            && item.scope == rusty_unit_core::report::SkipScope::MethodSequence
+    }));
+    assert!(!output.join("execution.stdout").exists());
+    assert!(!output.join("summary.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn search_can_report_exclusions_without_a_driver_skip_export() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let fixture = Fixture::new("pub fn unsupported(x:&mut str)->bool { !x.is_empty() }");
+    let mut config = fixture.config("older-driver");
+    symlink(&config.driver, fixture.0.join("driver")).unwrap();
+    config.driver = fixture.0.join("without-skip-export");
+    fs::write(
+        &config.driver,
+        "#!/bin/sh\nunset RU_SKIPPED_OUTPUT\nexec \"$(dirname \"$0\")/driver\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&config.driver, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = config.output.clone();
+    let error = search(config).unwrap_err();
+    assert!(
+        error.contains("driver did not provide skip diagnostics"),
+        "{error}"
+    );
+    let report: rusty_unit_core::report::SkipReport =
+        serde_json::from_slice(&fs::read(output.join("skipped.json")).unwrap()).unwrap();
+    assert!(!report.driver_report_available);
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].reason, "unsupported parameter types");
 }
 
 #[test]

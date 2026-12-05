@@ -43,7 +43,8 @@ VS Code loads the root workspace; matching tasks are in
 The engine targets standalone libraries or a selected workspace member with
 cached registry or contained local dependencies. It generates tests for
 crate-root free functions with i32 or supported public struct parameters,
-public parsers taking one `&str`, and bounded inherent method sequences.
+public parsers taking one `&str`, accessible free functions taking an i32 and
+a supported fieldless enum, and bounded inherent method sequences.
 It also checks scalar instantiations of
 simple generic free functions and constructs concrete generic named structs
 for supported by-value consumers and inherent method sequences. Try

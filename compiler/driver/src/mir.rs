@@ -37,6 +37,7 @@ impl Options {
         let mut string_targets = BTreeSet::new();
         let mut result_string_targets = BTreeSet::new();
         let mut duration_result_string_targets = BTreeSet::new();
+        let mut enum_targets = BTreeMap::new();
         let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
             if let Some((name, source, output)) = crate::hir::string_target(tcx, item) {
@@ -48,6 +49,11 @@ impl Options {
                     duration_result_string_targets.insert(name.clone());
                 }
                 let global_id = name.replace("::", "__");
+                return Some((item.owner_id.def_id, name, global_id, source));
+            }
+            if let Some((name, source, signature)) = crate::hir::enum_target(tcx, item) {
+                let global_id = name.replace("::", "__");
+                enum_targets.insert(name.clone(), signature);
                 return Some((item.owner_id.def_id, name, global_id, source));
             }
             let function = crate::hir::function(tcx, item).ok()?;
@@ -189,6 +195,7 @@ impl Options {
             string_targets,
             result_string_targets,
             duration_result_string_targets,
+            enum_targets,
         };
         crate::output::write(
             &self.output,

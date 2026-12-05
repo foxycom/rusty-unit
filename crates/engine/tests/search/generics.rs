@@ -1,6 +1,7 @@
 use super::{Analysis, Fixture, assert_archived_program, observed_entries};
 use rusty_unit_core::associated::MethodSignatures;
 use rusty_unit_core::generic::{Catalog, GenericSignatures, ScalarArgument};
+use rusty_unit_core::report::{SkipReport, SkipScope};
 use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
 use rusty_unit_engine::search;
 use std::fs;
@@ -36,6 +37,19 @@ fn generic_search_saves_the_proven_type_and_verifies_the_archive() {
     );
     let diagnostics = fs::read_to_string(result.join("analysis.stderr")).unwrap();
     assert!(diagnostics.contains("measure::<bool>: trait obligations not proven"));
+    let skips = fs::read(result.join("skipped.json")).unwrap();
+    assert_eq!(
+        skips,
+        fs::read(fixture.0.join("repeat/skipped.json")).unwrap()
+    );
+    let skips: SkipReport = serde_json::from_slice(&skips).unwrap();
+    assert!(skips.driver_report_available);
+    assert!(!skips.items.iter().any(|item| item.path == "measure"));
+    assert!(
+        skips.items.iter().any(|item| {
+            item.path == "measure::<bool>" && item.scope == SkipScope::Instantiation
+        })
+    );
     let bytes = fs::read(result.join("test-cases.json")).unwrap();
     assert_eq!(
         bytes,

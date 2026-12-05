@@ -131,6 +131,7 @@ impl Statement {
         match self {
             Self::Literal { result, .. }
             | Self::StringLiteral { result, .. }
+            | Self::EnumVariant { result, .. }
             | Self::Construct { result, .. }
             | Self::ConstructGeneric { result, .. }
             | Self::Borrow { result, .. } => Some(*result),
@@ -168,6 +169,7 @@ impl Statement {
             Self::BeginScope
             | Self::EndScope
             | Self::Literal { .. }
+            | Self::EnumVariant { .. }
             | Self::StringLiteral { .. } => false,
         }
     }
@@ -178,7 +180,9 @@ impl Statement {
             Some(())
         };
         match self {
-            Self::Literal { result, .. } | Self::StringLiteral { result, .. } => shift(result)?,
+            Self::Literal { result, .. }
+            | Self::StringLiteral { result, .. }
+            | Self::EnumVariant { result, .. } => shift(result)?,
             Self::AssertResult { argument, .. } => shift(argument)?,
             Self::Borrow { result, source, .. } => {
                 shift(result)?;

@@ -1,19 +1,55 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use rustc_hir::def::DefKind;
+use rustc_hir::def::{CtorKind, DefKind};
 use rustc_hir::{Item, ItemKind, VariantData};
 use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
 use rustc_span::def_id::{DefId, LOCAL_CRATE};
 use rustc_span::{FileName, Span, Symbol};
 
+use rusty_unit_core::report::{SKIP_REPORT_SCHEMA_VERSION, SkipReport, SkipScope, SkippedItem};
+use rusty_unit_core::test_case::{Output, Signature, UnitEnum, ValueType, valid_path};
+
 use crate::model::{Analysis, Callable, Function, Param, Primitive, Struct, StructInit, Type};
+
+pub(crate) struct SkipRecorder<'a> {
+    pub(crate) diagnostics: bool,
+    pub(crate) items: Option<&'a mut Vec<SkippedItem>>,
+}
+
+impl SkipRecorder<'_> {
+    pub(crate) fn record(
+        &mut self,
+        scope: SkipScope,
+        stage: &str,
+        prefix: &str,
+        kind: &str,
+        path: impl Into<String>,
+        reason: impl Into<String>,
+    ) {
+        let path = path.into();
+        let reason = reason.into();
+        if self.diagnostics {
+            eprintln!("rusty-unit-driver: {prefix}: skipping {path}: {reason}");
+        }
+        if let Some(items) = self.items.as_deref_mut() {
+            items.push(SkippedItem {
+                scope,
+                stage: stage.into(),
+                kind: kind.into(),
+                path,
+                reason,
+            });
+        }
+    }
+}
 
 pub struct Options {
     pub output: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub methods: Option<PathBuf>,
     pub generics: Option<PathBuf>,
+    pub skipped: Option<PathBuf>,
     pub crate_name: String,
 }
 
@@ -23,7 +59,13 @@ impl Options {
         let report = crate::output::optional_path("RU_HIR_REPORT")?;
         let methods = crate::output::optional_path("RU_ASSOCIATED_OUTPUT")?;
         let generics = crate::output::optional_path("RU_GENERIC_OUTPUT")?;
-        if output.is_none() && report.is_none() && methods.is_none() && generics.is_none() {
+        let skipped = crate::output::optional_path("RU_SKIPPED_OUTPUT")?;
+        if output.is_none()
+            && report.is_none()
+            && methods.is_none()
+            && generics.is_none()
+            && skipped.is_none()
+        {
             return Ok(None);
         }
         let crate_name = crate::output::crate_name()?;
@@ -32,52 +74,127 @@ impl Options {
             report,
             methods,
             generics,
+            skipped,
             crate_name,
         }))
     }
 
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
+        let mut skipped_items = self.skipped.as_ref().map(|_| Vec::new());
         if let Some(path) = &self.methods {
-            crate::associated::write(tcx, path)?;
+            crate::associated::write(tcx, path, skipped_items.as_mut())?;
+        } else if let Some(items) = skipped_items.as_mut() {
+            let mut skips = SkipRecorder {
+                diagnostics: false,
+                items: Some(items),
+            };
+            let _ = crate::associated::collect_with_skips(tcx, &mut skips);
         }
         if let Some(path) = &self.generics {
-            crate::generic::write(tcx, path)?;
+            crate::generic::write(tcx, path, skipped_items.as_mut())?;
+        } else if let Some(items) = skipped_items.as_mut() {
+            let mut skips = SkipRecorder {
+                diagnostics: false,
+                items: Some(items),
+            };
+            let _ = crate::generic_struct::definitions_with_skips(tcx, &mut skips);
+            let _ = crate::generic_struct::collect_with_skips(tcx, &mut skips);
+            let _ = crate::generic::collect_with_skips(tcx, &mut skips);
         }
-        if self.output.is_none() && self.report.is_none() {
-            return Ok(());
+        let write_hir = self.output.is_some() || self.report.is_some();
+        if write_hir || skipped_items.is_some() {
+            let mut skips = SkipRecorder {
+                diagnostics: write_hir,
+                items: skipped_items.as_mut(),
+            };
+            let analysis = analyze(tcx, &mut skips);
+            if let Some(path) = &self.output {
+                let bytes =
+                    serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?;
+                crate::output::write(path, bytes)?;
+            }
+            if let Some(path) = &self.report {
+                crate::output::write(path, crate::report::hir(&analysis))?;
+            }
         }
-        let analysis = analyze(tcx);
-        if let Some(path) = &self.output {
-            let bytes = serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?;
+        if let (Some(path), Some(mut items)) = (&self.skipped, skipped_items) {
+            items.sort();
+            items.dedup();
+            let report = SkipReport {
+                schema_version: SKIP_REPORT_SCHEMA_VERSION,
+                name: tcx.crate_name(LOCAL_CRATE).to_string(),
+                driver_report_available: true,
+                items,
+            };
+            let bytes = serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?;
             crate::output::write(path, bytes)?;
-        }
-        if let Some(path) = &self.report {
-            crate::output::write(path, crate::report::hir(&analysis))?;
         }
         Ok(())
     }
 }
 
-fn analyze(tcx: TyCtxt<'_>) -> Analysis {
+fn analyze(tcx: TyCtxt<'_>, skips: &mut SkipRecorder<'_>) -> Analysis {
     let mut callables = Vec::new();
     for item_id in tcx.hir_crate_items(()).free_items() {
         let item = tcx.hir_item(item_id);
-        let result = match item.kind {
-            ItemKind::Fn { .. } => function(tcx, item).map(Callable::Function),
-            ItemKind::Struct(_, _, VariantData::Struct { fields, .. }) => {
-                struct_init(tcx, item, fields).map(Callable::StructInit)
+        let def_id = item.owner_id.def_id.to_def_id();
+        let (kind, result) = match item.kind {
+            ItemKind::Fn { .. } => ("function", function(tcx, item).map(Callable::Function)),
+            ItemKind::Struct(_, _, VariantData::Struct { fields, .. }) => (
+                "struct",
+                struct_init(tcx, item, fields).map(Callable::StructInit),
+            ),
+            ItemKind::Struct(..) => (
+                "struct",
+                Err("tuple and unit structs are not supported yet".into()),
+            ),
+            ItemKind::Enum(..) => {
+                if tcx.visibility(def_id).is_public()
+                    && unit_enum(tcx, def_id).is_none()
+                    && let Some(items) = skips.items.as_deref_mut()
+                {
+                    items.push(SkippedItem {
+                        scope: SkipScope::Api,
+                        stage: "hir".into(),
+                        kind: "enum".into(),
+                        path: tcx.def_path_str(def_id),
+                        reason:
+                            "only accessible local enums with 1..=32 unit variants are supported"
+                                .into(),
+                    });
+                }
+                continue;
             }
-            ItemKind::Struct(..) => Err("tuple and unit structs are not supported yet".into()),
-            // Modules are traversed via hir_crate_items. Associated items, enums,
-            // traits, constants, and other item kinds are outside this milestone.
+            ItemKind::Trait { .. } => {
+                if tcx.visibility(def_id).is_public()
+                    && let Some(items) = skips.items.as_deref_mut()
+                {
+                    items.push(SkippedItem {
+                        scope: SkipScope::Api,
+                        stage: "hir".into(),
+                        kind: "trait".into(),
+                        path: tcx.def_path_str(def_id),
+                        reason: "traits are not supported yet".into(),
+                    });
+                }
+                continue;
+            }
+            // Modules are traversed via hir_crate_items. Constants and other
+            // non-callable items are outside this milestone.
             _ => continue,
         };
         match result {
             Ok(callable) => callables.push(callable),
-            Err(reason) => eprintln!(
-                "rusty-unit-driver: HIR: skipping {}: {reason}",
-                tcx.def_path_str(item.owner_id.def_id.to_def_id())
-            ),
+            Err(reason) => {
+                skips.record(
+                    SkipScope::Api,
+                    "hir",
+                    "HIR",
+                    kind,
+                    tcx.def_path_str(def_id),
+                    reason,
+                );
+            }
         }
     }
     callables.sort_by(|left, right| left.name().cmp(right.name()));
@@ -155,17 +272,8 @@ pub(crate) fn string_target(
         return None;
     }
 
-    // The test uses the definition's crate-relative path, not a guessed reexport.
-    let root = LOCAL_CRATE.as_def_id();
-    let mut parent = tcx.opt_parent(def_id);
-    while let Some(module) = parent {
-        if module == root {
-            break;
-        }
-        if !tcx.visibility(module).is_accessible_from(root, tcx) {
-            return None;
-        }
-        parent = tcx.opt_parent(module);
+    if !accessible_from_root(tcx, def_id) {
+        return None;
     }
     let output = match sig.output().kind() {
         TyKind::Adt(def, args) if tcx.is_diagnostic_item(rustc_span::sym::Result, def.did()) => {
@@ -184,6 +292,91 @@ pub(crate) fn string_target(
         source_path(tcx, item.span).ok()?,
         output,
     ))
+}
+
+/// One local unit enum and one i32, in either order. The return is discarded.
+pub(crate) fn enum_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, String, Signature)> {
+    let (def_id, sig) = checked_function(tcx, item).ok()?;
+    if !tcx.visibility(def_id).is_public() || !accessible_from_root(tcx, def_id) {
+        return None;
+    }
+    let [first, second] = sig.inputs() else {
+        return None;
+    };
+    let (enum_ty, enum_first) = match (*first == tcx.types.i32, *second == tcx.types.i32) {
+        (true, false) => (*second, false),
+        (false, true) => (*first, true),
+        _ => return None,
+    };
+    let TyKind::Adt(def, args) = enum_ty.kind() else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let enum_ty = ValueType::UnitEnum(unit_enum(tcx, def.did())?);
+    let name = tcx.def_path_str(def_id);
+    if !valid_path(&name) {
+        return None;
+    }
+    let parameters = if enum_first {
+        vec![enum_ty, ValueType::I32]
+    } else {
+        vec![ValueType::I32, enum_ty]
+    };
+    let output = if sig.output().is_unit() {
+        Output::Unit
+    } else {
+        Output::DiscardOnly
+    };
+    Some((
+        name,
+        source_path(tcx, item.span).ok()?,
+        Signature { parameters, output },
+    ))
+}
+
+fn unit_enum(tcx: TyCtxt<'_>, id: DefId) -> Option<UnitEnum> {
+    let local = id.as_local()?;
+    if tcx.def_kind(id) != DefKind::Enum
+        || tcx.generics_of(id).count() != 0
+        || tcx.def_span(local).from_expansion()
+        || !accessible_from_root(tcx, id)
+    {
+        return None;
+    }
+    let path = tcx.def_path_str(id);
+    if !valid_path(&path) {
+        return None;
+    }
+    let def = tcx.adt_def(id);
+    let variants = def.variants();
+    if !(1..=32).contains(&variants.len()) {
+        return None;
+    }
+    let variants = variants
+        .iter()
+        .map(|variant| {
+            let name = variant.name.to_string();
+            (variant.ctor_kind() == Some(CtorKind::Const) && valid_path(&name)).then_some(name)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(UnitEnum { path, variants })
+}
+
+/// Use the definition's crate-relative path, not an inferred re-export.
+fn accessible_from_root(tcx: TyCtxt<'_>, mut id: DefId) -> bool {
+    let root = LOCAL_CRATE.as_def_id();
+    while id != root {
+        if !tcx.visibility(id).is_accessible_from(root, tcx) {
+            return false;
+        }
+        let Some(parent) = tcx.opt_parent(id) else {
+            return false;
+        };
+        id = parent;
+    }
+    true
 }
 
 pub(crate) fn checked_function<'tcx>(

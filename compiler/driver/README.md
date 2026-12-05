@@ -139,6 +139,17 @@ primitive wire names match the original Java deserializers. Local item paths are
 crate-relative (e.g. `nested::echo`), and source paths are absolute. Golden-file
 tests check this contract; the Java runtime integration has not yet been rerun.
 
+### Skip diagnostics
+
+Set `RU_SKIPPED_OUTPUT` to an absolute file path and `RU_CRATE_NAME` to the
+selected crate name. This opt-in, schema-1 JSON report can be written on its own
+or alongside the HIR, associated, and generic catalogs. It records compiler
+discovery exclusions and rejected generic instantiations; it does not change
+the other catalogs. A compiler-stage exclusion may still be accepted by another
+discovery route, for example when the engine can discard an opaque parser
+result. The engine reconciles those routes and adds its own filtering decisions
+to the final report.
+
 ### Inherent-call catalog
 
 Set `RU_ASSOCIATED_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::graph::ControlDependence;
+use crate::test_case::Signatures;
 
 #[derive(Deserialize, Serialize)]
 pub struct Analysis {
@@ -23,6 +24,9 @@ pub struct Analysis {
     /// String targets returning a standard Result with a standard Duration payload.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub duration_result_string_targets: BTreeSet<String>,
+    /// Compiler-checked free functions taking a local unit enum and an i32.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enum_targets: Signatures,
 }
 
 #[derive(Deserialize, Serialize)]

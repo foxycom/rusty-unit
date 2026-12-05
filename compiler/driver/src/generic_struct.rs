@@ -7,7 +7,14 @@ use rusty_unit_core::test_case::{
     Field, Output, Signature, StructDefinition, ValueType, valid_path,
 };
 
-pub fn definitions(tcx: TyCtxt<'_>) -> Vec<StructTarget> {
+use rusty_unit_core::report::SkipScope;
+
+use crate::hir::SkipRecorder;
+
+pub(crate) fn definitions_with_skips(
+    tcx: TyCtxt<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Vec<StructTarget> {
     let mut structs = Vec::new();
     for item in tcx
         .hir_crate_items(())
@@ -21,10 +28,13 @@ pub fn definitions(tcx: TyCtxt<'_>) -> Vec<StructTarget> {
         for argument in ScalarArgument::SUPPORTED {
             match definition(tcx, id, argument) {
                 Ok(target) => structs.push(target),
-                Err(reason) => eprintln!(
-                    "rusty-unit-driver: generic struct: skipping {}::<{}>: {reason}",
-                    tcx.def_path_str(id),
-                    argument.rust_name(),
+                Err(reason) => skips.record(
+                    SkipScope::Instantiation,
+                    "generic_struct",
+                    "generic struct",
+                    "generic_struct",
+                    format!("{}::<{}>", tcx.def_path_str(id), argument.rust_name()),
+                    reason,
                 ),
             }
         }
@@ -99,6 +109,17 @@ pub fn definition(
 }
 
 pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, StructConsumer)> {
+    let mut skips = SkipRecorder {
+        diagnostics,
+        items: None,
+    };
+    collect_with_skips(tcx, &mut skips)
+}
+
+pub(crate) fn collect_with_skips(
+    tcx: TyCtxt<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Vec<(LocalDefId, StructConsumer)> {
     let mut consumers: Vec<_> = tcx
         .hir_crate_items(())
         .free_items()
@@ -108,12 +129,14 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, StructCon
             match consumer(tcx, item)? {
                 Ok(consumer) => Some((id, consumer)),
                 Err(reason) => {
-                    if diagnostics {
-                        eprintln!(
-                            "rusty-unit-driver: generic struct: skipping {}: {reason}",
-                            tcx.def_path_str(id)
-                        );
-                    }
+                    skips.record(
+                        SkipScope::Api,
+                        "generic_struct",
+                        "generic struct",
+                        "generic_struct_consumer",
+                        tcx.def_path_str(id),
+                        reason,
+                    );
                     None
                 }
             }

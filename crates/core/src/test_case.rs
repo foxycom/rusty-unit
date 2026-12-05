@@ -20,6 +20,7 @@ pub enum ValueType {
     I32,
     Bool,
     Str,
+    UnitEnum(UnitEnum),
     Struct(String),
     GenericStruct(GenericStructType),
     Reference { owner: String, mutable: bool },
@@ -38,9 +39,17 @@ impl ValueType {
         match self {
             Self::Struct(_) => 2,
             Self::GenericStruct(_) => 6,
+            Self::UnitEnum(_) => 11,
             _ => 1,
         }
     }
+}
+
+/// Compiler-approved, fieldless variants in declaration order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitEnum {
+    pub path: String,
+    pub variants: Vec<String>,
 }
 
 /// Compatibility name for the initial scalar IR API. New code uses ValueType.
@@ -118,6 +127,11 @@ pub enum Statement {
     StringLiteral {
         result: ValueId,
         value: String,
+    },
+    EnumVariant {
+        result: ValueId,
+        ty: UnitEnum,
+        variant: usize,
     },
     Construct {
         result: ValueId,
@@ -359,6 +373,16 @@ impl TestCase {
                 .get(*position)
                 .ok_or("not enough scalar input slots")?;
             *position += 1;
+            let id = ValueId(statements.len() as u32);
+            if let ValueType::UnitEnum(ty) = ty {
+                let variant = usize::try_from(input).map_err(|_| "invalid enum input slot")?;
+                statements.push(Statement::EnumVariant {
+                    result: id,
+                    ty: ty.clone(),
+                    variant,
+                });
+                return Ok(id);
+            }
             let value = match ty {
                 ValueType::I32 => Literal::I32(input),
                 ValueType::Bool => Literal::Bool(input != 0),
@@ -369,8 +393,8 @@ impl TestCase {
                 ValueType::Reference { .. } => {
                     return Err("references require explicit borrow statements".into());
                 }
+                ValueType::UnitEnum(_) => unreachable!(),
             };
-            let id = ValueId(statements.len() as u32);
             statements.push(Statement::Literal { result: id, value });
             Ok(id)
         }
@@ -470,7 +494,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=10) {
+        if !matches!(self.schema_version, 1..=11) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -485,6 +509,29 @@ impl TestCase {
                         return Err(format!("statement {index}: string literals require IR v8"));
                     }
                     Some((*result, ValueType::Str))
+                }
+                Statement::EnumVariant {
+                    result,
+                    ty,
+                    variant,
+                } => {
+                    let value_type = ValueType::UnitEnum(ty.clone());
+                    let valid_variant = ty
+                        .variants
+                        .get(*variant)
+                        .is_some_and(|name| !name.contains("::") && valid_path(name));
+                    if self.schema_version < 11
+                        || !valid_path(&ty.path)
+                        || !valid_variant
+                        || !signatures
+                            .values()
+                            .any(|signature| signature.parameters.contains(&value_type))
+                    {
+                        return Err(format!(
+                            "statement {index}: invalid or unknown fieldless enum variant (requires IR v11)"
+                        ));
+                    }
+                    Some((*result, value_type))
                 }
                 Statement::Construct {
                     result,
@@ -853,6 +900,16 @@ impl TestCase {
                 }
                 Statement::StringLiteral { result, value } => {
                     text.push_str(&format!("let value_{}: &str = {value:?};\n", result.0));
+                }
+                Statement::EnumVariant {
+                    result,
+                    ty,
+                    variant,
+                } => {
+                    text.push_str(&format!(
+                        "let value_{} = crate::{}::{};\n",
+                        result.0, ty.path, ty.variants[*variant]
+                    ));
                 }
                 Statement::AssertResult {
                     function,

@@ -174,6 +174,7 @@ mod tests {
             string_targets: BTreeSet::new(),
             result_string_targets: BTreeSet::new(),
             duration_result_string_targets: BTreeSet::new(),
+            enum_targets: Default::default(),
         };
         let selected = BTreeSet::from(["target"]);
         let mut archive = DynamicSearch::new(&mir, &selected);

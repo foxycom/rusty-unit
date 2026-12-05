@@ -71,6 +71,7 @@ impl ScratchCrate {
             .env_remove("RU_HIR_REPORT")
             .env_remove("RU_ASSOCIATED_OUTPUT")
             .env_remove("RU_GENERIC_OUTPUT")
+            .env_remove("RU_SKIPPED_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
@@ -106,6 +107,7 @@ fn driver() -> Command {
         .env_remove("RU_HIR_REPORT")
         .env_remove("RU_ASSOCIATED_OUTPUT")
         .env_remove("RU_GENERIC_OUTPUT")
+        .env_remove("RU_SKIPPED_OUTPUT")
         .env_remove("RU_MIR_OUTPUT")
         .env_remove("RU_INSTRUMENT")
         .env_remove("RU_CRATE_NAME")
@@ -296,6 +298,27 @@ fn hir_export_matches_legacy_json_and_overwrites_previous_output() {
         first,
         fs::read(scratch.0.join("analysis/hir.json")).unwrap()
     );
+}
+
+#[test]
+fn skip_report_is_available_without_other_analysis_outputs() {
+    let scratch = ScratchCrate::hir();
+    let path = scratch.0.join("analysis/skipped.json");
+    successful(
+        hir_driver(&scratch)
+            .env_remove("RU_HIR_OUTPUT")
+            .env("RU_SKIPPED_OUTPUT", &path)
+            .output()
+            .unwrap(),
+    );
+    let report: rusty_unit_core::report::SkipReport =
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(report.driver_report_available);
+    assert_eq!(report.name, "hir_fixture");
+    assert!(report.items.iter().any(|item| {
+        item.path == "unsafe_function" && item.reason == "unsafe functions are not supported"
+    }));
+    assert!(!scratch.0.join("analysis/hir.json").exists());
 }
 
 #[test]

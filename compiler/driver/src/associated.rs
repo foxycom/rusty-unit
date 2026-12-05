@@ -6,10 +6,21 @@ use rustc_span::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
 
 use rusty_unit_core::associated::{Catalog, Method, MethodSignature, ReceiverMode, SCHEMA_VERSION};
 use rusty_unit_core::generic::ScalarArgument;
+use rusty_unit_core::report::{SkipScope, SkippedItem};
 use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
 
-pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
-    let methods: Vec<_> = collect(tcx, true)
+use crate::hir::SkipRecorder;
+
+pub fn write(
+    tcx: TyCtxt<'_>,
+    output: &Path,
+    items: Option<&mut Vec<SkippedItem>>,
+) -> Result<(), String> {
+    let mut skips = SkipRecorder {
+        diagnostics: true,
+        items,
+    };
+    let methods: Vec<_> = collect_with_skips(tcx, &mut skips)
         .into_iter()
         .map(|(_, method)| method)
         .collect();
@@ -37,6 +48,17 @@ pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
 }
 
 pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Method)> {
+    let mut skips = SkipRecorder {
+        diagnostics,
+        items: None,
+    };
+    collect_with_skips(tcx, &mut skips)
+}
+
+pub(crate) fn collect_with_skips(
+    tcx: TyCtxt<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Vec<(LocalDefId, Method)> {
     let mut methods = Vec::new();
     for id in tcx.hir_crate_items(()).free_items() {
         let ItemKind::Impl(implementation) = tcx.hir_item(id).kind else {
@@ -47,13 +69,16 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Method)> 
             if !matches!(item.kind, ImplItemKind::Fn(..)) {
                 continue;
             }
-            match method(tcx, item, diagnostics) {
+            match method_with_skips(tcx, item, skips) {
                 Ok(method) => methods.push((item.owner_id.def_id, method)),
-                Err(reason) if diagnostics => eprintln!(
-                    "rusty-unit-driver: associated: skipping {}: {reason}",
+                Err(reason) => skips.record(
+                    SkipScope::Api,
+                    "associated",
+                    "associated",
+                    "method",
                     tcx.def_path_str(item.owner_id.def_id.to_def_id()),
+                    reason,
                 ),
-                Err(_) => {}
             }
         }
     }
@@ -62,6 +87,18 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Method)> 
 }
 
 pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>, diagnostics: bool) -> Result<Method, String> {
+    let mut skips = SkipRecorder {
+        diagnostics,
+        items: None,
+    };
+    method_with_skips(tcx, item, &mut skips)
+}
+
+fn method_with_skips(
+    tcx: TyCtxt<'_>,
+    item: &ImplItem<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Result<Method, String> {
     let ImplItemKind::Fn(sig, _) = item.kind else {
         return Err("not an associated function".into());
     };
@@ -94,7 +131,7 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>, diagnostics: bool) -> Result
         return Err("unsafe and async methods are not supported".into());
     }
     if generic_impl {
-        return instantiate(tcx, item, impl_id, diagnostics);
+        return instantiate(tcx, item, impl_id, skips);
     }
     let env = ty::TypingEnv::non_body_analysis(tcx, id);
     let owner_ty = tcx.normalize_erasing_regions(env, tcx.type_of(impl_id).instantiate_identity());
@@ -153,7 +190,7 @@ fn instantiate<'tcx>(
     tcx: TyCtxt<'tcx>,
     item: &ImplItem<'_>,
     impl_id: DefId,
-    diagnostics: bool,
+    skips: &mut SkipRecorder<'_>,
 ) -> Result<Method, String> {
     let id = item.owner_id.def_id.to_def_id();
     crate::generic::check_bounds(tcx, impl_id)?;
@@ -203,21 +240,31 @@ fn instantiate<'tcx>(
         match candidate {
             Ok(method) if chosen.is_none() => {
                 chosen = Some(method);
-                if !diagnostics {
+                if !skips.diagnostics && skips.items.is_none() {
                     break;
                 }
             }
-            Ok(method) => eprintln!(
-                "rusty-unit-driver: associated: skipping {}: only one instantiation per MIR body is selected",
+            Ok(method) => skips.record(
+                SkipScope::Instantiation,
+                "associated",
+                "associated",
+                "method",
                 method.path,
+                "only one instantiation per MIR body is selected",
             ),
-            Err(reason) if diagnostics => eprintln!(
-                "rusty-unit-driver: associated: skipping {}::<{}>::{}: {reason}",
-                tcx.def_path_str(owner_id),
-                argument.rust_name(),
-                item.ident.name,
+            Err(reason) => skips.record(
+                SkipScope::Instantiation,
+                "associated",
+                "associated",
+                "method",
+                format!(
+                    "{}::<{}>::{}",
+                    tcx.def_path_str(owner_id),
+                    argument.rust_name(),
+                    item.ident.name
+                ),
+                reason,
             ),
-            Err(_) => {}
         }
     }
     chosen.ok_or_else(|| "no admissible concrete impl method".into())

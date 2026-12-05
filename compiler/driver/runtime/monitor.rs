@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 mod branch_distance;
 use branch_distance::{Distances, Operator, int_distances};
 
-thread_local! { static TEST_ID: Cell<u64> = const { Cell::new(0) }; }
+std::thread_local! { static TEST_ID: Cell<u64> = const { Cell::new(0) }; }
 static TRACE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
 
 pub fn set_test_id(id: u64) {

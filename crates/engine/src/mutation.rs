@@ -28,54 +28,66 @@ pub fn change_structure(
 }
 
 pub fn scalar_slots(program: &TestCase) -> Vec<i32> {
-    program
-        .statements
-        .iter()
-        .filter_map(|statement| match statement {
-            Statement::Literal {
-                value: Literal::I32(value),
-                ..
-            } => Some(*value),
-            Statement::Literal {
-                value: Literal::Bool(value),
-                ..
-            } => Some(i32::from(*value)),
-            _ => None,
-        })
-        .collect()
+    program.statements.iter().filter_map(seed_slot).collect()
+}
+
+fn seed_slot(statement: &Statement) -> Option<i32> {
+    match statement {
+        Statement::Literal {
+            value: Literal::I32(value),
+            ..
+        } => Some(*value),
+        Statement::Literal {
+            value: Literal::Bool(value),
+            ..
+        } => Some(i32::from(*value)),
+        Statement::EnumVariant { variant, .. } => Some(*variant as i32),
+        _ => None,
+    }
 }
 
 /// Change one literal without changing its type or value ID. Return its
 /// ordinal among literals and the new scalar seed slot used in run summaries.
 pub fn change_scalar(program: &mut TestCase, random: &mut Random) -> Option<(usize, i32)> {
+    let can_change = |statement: &Statement| match statement {
+        Statement::Literal { .. } => true,
+        Statement::EnumVariant { ty, .. } => ty.variants.len() > 1,
+        _ => false,
+    };
     let count = program
         .statements
         .iter()
-        .filter(|statement| matches!(statement, Statement::Literal { .. }))
+        .filter(|statement| can_change(statement))
         .count();
     if count == 0 {
         return None;
     }
-    let slot = (random.next() % count as u64) as usize;
-    let value = program
+    let choice = (random.next() % count as u64) as usize;
+    let (slot, statement) = program
         .statements
         .iter_mut()
-        .filter_map(|statement| match statement {
-            Statement::Literal { value, .. } => Some(value),
-            _ => None,
-        })
-        .nth(slot)
-        .expect("counted literal");
-    let (replacement, seed_slot) = match *value {
-        Literal::Bool(value) => (Literal::Bool(!value), i32::from(!value)),
-        Literal::I32(value) => {
-            let step = if random.next() & 1 == 0 { 1 } else { -1 };
-            let neighbor = value.checked_add(step).unwrap_or_else(|| value - step);
-            (Literal::I32(neighbor), neighbor)
+        .filter(|statement| seed_slot(statement).is_some())
+        .enumerate()
+        .filter(|(_, statement)| can_change(statement))
+        .nth(choice)
+        .expect("counted mutable seed slot");
+    match statement {
+        Statement::Literal { value, .. } => {
+            *value = match *value {
+                Literal::Bool(value) => Literal::Bool(!value),
+                Literal::I32(value) => {
+                    let step = if random.next() & 1 == 0 { 1 } else { -1 };
+                    Literal::I32(value.checked_add(step).unwrap_or_else(|| value - step))
+                }
+            }
         }
-    };
-    *value = replacement;
-    Some((slot, seed_slot))
+        Statement::EnumVariant { ty, variant, .. } => {
+            let step = 1 + (random.next() % (ty.variants.len() as u64 - 1)) as usize;
+            *variant = (*variant + step) % ty.variants.len();
+        }
+        _ => unreachable!("only mutable seed slots were selected"),
+    }
+    Some((slot, seed_slot(statement).expect("mutated seed slot")))
 }
 
 #[cfg(test)]

@@ -7,11 +7,22 @@ use rustc_span::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
 
 use rusty_unit_core::generic::{Catalog, Instantiation, SCHEMA_VERSION, ScalarArgument, Target};
+use rusty_unit_core::report::{SkipScope, SkippedItem};
 use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
 
-pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
-    let structs = crate::generic_struct::definitions(tcx);
-    let struct_consumers = crate::generic_struct::collect(tcx, true)
+use crate::hir::SkipRecorder;
+
+pub fn write(
+    tcx: TyCtxt<'_>,
+    output: &Path,
+    items: Option<&mut Vec<SkippedItem>>,
+) -> Result<(), String> {
+    let mut skips = SkipRecorder {
+        diagnostics: true,
+        items,
+    };
+    let structs = crate::generic_struct::definitions_with_skips(tcx, &mut skips);
+    let struct_consumers = crate::generic_struct::collect_with_skips(tcx, &mut skips)
         .into_iter()
         .map(|(_, consumer)| consumer)
         .collect::<Vec<_>>();
@@ -22,7 +33,7 @@ pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
             SCHEMA_VERSION
         },
         name: tcx.crate_name(LOCAL_CRATE).to_string(),
-        targets: collect(tcx, true)
+        targets: collect_with_skips(tcx, &mut skips)
             .into_iter()
             .map(|(_, target)| target)
             .collect(),
@@ -36,6 +47,17 @@ pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
 }
 
 pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Target)> {
+    let mut skips = SkipRecorder {
+        diagnostics,
+        items: None,
+    };
+    collect_with_skips(tcx, &mut skips)
+}
+
+pub(crate) fn collect_with_skips(
+    tcx: TyCtxt<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Vec<(LocalDefId, Target)> {
     let mut targets: Vec<_> = tcx
         .hir_crate_items(())
         .free_items()
@@ -45,15 +67,17 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Target)> 
             if !matches!(item.kind, ItemKind::Fn { .. }) || tcx.generics_of(id).count() == 0 {
                 return None;
             }
-            match target(tcx, item, diagnostics) {
+            match target_with_skips(tcx, item, skips) {
                 Ok(target) => Some((id, target)),
                 Err(reason) => {
-                    if diagnostics {
-                        eprintln!(
-                            "rusty-unit-driver: generic: skipping {}: {reason}",
-                            tcx.def_path_str(id)
-                        );
-                    }
+                    skips.record(
+                        SkipScope::Api,
+                        "generic",
+                        "generic",
+                        "generic_function",
+                        tcx.def_path_str(id),
+                        reason,
+                    );
                     None
                 }
             }
@@ -64,6 +88,18 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Target)> 
 }
 
 pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Target, String> {
+    let mut skips = SkipRecorder {
+        diagnostics,
+        items: None,
+    };
+    target_with_skips(tcx, item, &mut skips)
+}
+
+fn target_with_skips(
+    tcx: TyCtxt<'_>,
+    item: &Item<'_>,
+    skips: &mut SkipRecorder<'_>,
+) -> Result<Target, String> {
     let ItemKind::Fn { sig, .. } = item.kind else {
         return Err("not a free function".into());
     };
@@ -118,19 +154,26 @@ pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Tar
                     type_argument,
                     signature,
                 });
-                if !diagnostics {
+                if !skips.diagnostics && skips.items.is_none() {
                     break;
                 }
             }
-            Ok(_) => eprintln!(
-                "rusty-unit-driver: generic: skipping {path}::<{}>: only one instantiation per MIR body is selected",
-                type_argument.rust_name(),
+            Ok(_) => skips.record(
+                SkipScope::Instantiation,
+                "generic",
+                "generic",
+                "generic_function",
+                format!("{path}::<{}>", type_argument.rust_name()),
+                "only one instantiation per MIR body is selected",
             ),
-            Err(reason) if diagnostics => eprintln!(
-                "rusty-unit-driver: generic: skipping {path}::<{}>: {reason}",
-                type_argument.rust_name(),
+            Err(reason) => skips.record(
+                SkipScope::Instantiation,
+                "generic",
+                "generic",
+                "generic_function",
+                format!("{path}::<{}>", type_argument.rust_name()),
+                reason,
             ),
-            Err(_) => {}
         }
     }
     let instantiation = chosen.ok_or("no admissible scalar instantiation")?;

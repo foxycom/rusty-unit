@@ -55,6 +55,7 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
             let eligible = if tcx.generics_of(def).count() == 0 {
                 crate::hir::function(tcx, item).is_ok()
                     || crate::hir::string_target(tcx, item).is_some()
+                    || crate::hir::enum_target(tcx, item).is_some()
                     || crate::generic_struct::consumer(tcx, item)
                         .is_some_and(|target| target.is_ok())
             } else {

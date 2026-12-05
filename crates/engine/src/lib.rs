@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
 use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::mir_model::Analysis;
+use rusty_unit_core::report::{SKIP_REPORT_SCHEMA_VERSION, SkipReport, SkipScope, SkippedItem};
 use rusty_unit_core::test_case::{
     Field, Output, ResultExpectation, Signature, Signatures, Statement, StructDefinition, Structs,
     TestCase, ValueType,
@@ -187,10 +188,10 @@ impl Random {
     }
 
     fn scalar(&mut self, ty: &ValueType) -> i32 {
-        if *ty == ValueType::Bool {
-            (self.next() & 1) as i32
-        } else {
-            self.i32()
+        match ty {
+            ValueType::Bool => (self.next() & 1) as i32,
+            ValueType::UnitEnum(ty) => (self.next() % ty.variants.len() as u64) as i32,
+            _ => self.i32(),
         }
     }
 }
@@ -421,12 +422,14 @@ pub fn search_with_options(
     let methods_path = output.join("associated.json");
     let generic_path = output.join("generic.json");
     let mir_path = output.join("mir.json");
+    let skipped_path = output.join("skipped.json");
     let mut analysis_env = vec![
         ("RU_CRATE_NAME", crate_name.clone()),
         ("RU_HIR_OUTPUT", hir_path.display().to_string()),
         ("RU_ASSOCIATED_OUTPUT", methods_path.display().to_string()),
         ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
         ("RU_MIR_OUTPUT", mir_path.display().to_string()),
+        ("RU_SKIPPED_OUTPUT", skipped_path.display().to_string()),
     ];
     let uses_constant_seeds = matches!(
         algorithm,
@@ -452,6 +455,9 @@ pub fn search_with_options(
     let mut functions = Vec::new();
     let mut signatures = Signatures::new();
     let mut skipped = Vec::new();
+    let driver_skips = read_driver_skips(&skipped_path, &crate_name)?;
+    let driver_report_available = driver_skips.is_some();
+    let mut skipped_items = driver_skips.unwrap_or_default();
     let mut structs = Structs::new();
     for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
         let Some(init) = callable.get("StructInit") else {
@@ -491,9 +497,9 @@ pub fn search_with_options(
                 },
             );
         } else {
-            skipped.push(format!(
-                "struct {name}: only crate-root public scalar fields are supported"
-            ));
+            let reason = "only crate-root public scalar fields are supported";
+            skipped.push(format!("struct {name}: {reason}"));
+            skipped_items.push(engine_skip("struct", name, reason));
         }
     }
     for callable in hir["callables"].as_array().ok_or("invalid HIR callables")? {
@@ -501,13 +507,14 @@ pub fn search_with_options(
             continue;
         };
         let name = function["name"].as_str().ok_or("invalid function name")?;
-        if mir.string_targets.contains(name) {
+        if mir.string_targets.contains(name) || mir.enum_targets.contains_key(name) {
             continue;
         }
         let params = function["params"]
             .as_array()
             .ok_or("invalid function parameters")?;
         let Some(body) = bodies.get(name) else {
+            skipped_items.push(engine_skip("function", name, "no matching MIR body"));
             continue;
         };
         let parameters = params
@@ -528,7 +535,17 @@ pub fn search_with_options(
             || name.contains("::")
             || name.split("::").any(|part| !identifier(part))
         {
+            let reason = if parameters.is_none() {
+                "unsupported parameter types"
+            } else if body.control_dependence.status != "complete" {
+                "incomplete MIR control dependence"
+            } else if name.contains("::") {
+                "module-qualified free functions require string parser mode"
+            } else {
+                "invalid identifier path"
+            };
             skipped.push(name.to_owned());
+            skipped_items.push(engine_skip("function", name, reason));
             continue;
         }
         let source = PathBuf::from(
@@ -563,7 +580,13 @@ pub fn search_with_options(
         if body.control_dependence.status != "complete"
             || !rusty_unit_core::test_case::valid_path(name)
         {
+            let reason = if body.control_dependence.status != "complete" {
+                "incomplete MIR control dependence"
+            } else {
+                "invalid identifier path"
+            };
             skipped.push(name.clone());
+            skipped_items.push(engine_skip("string_target", name, reason));
             continue;
         }
         let source = Path::new(&body.src_file_path)
@@ -609,6 +632,43 @@ pub fn search_with_options(
             method_chain: Vec::new(),
         });
     }
+    for (name, signature) in &mir.enum_targets {
+        let body = bodies
+            .get(name.as_str())
+            .ok_or("missing enum target MIR body")?;
+        if body.control_dependence.status != "complete"
+            || !rusty_unit_core::test_case::valid_path(name)
+        {
+            skipped_items.push(engine_skip(
+                "function",
+                name.as_str(),
+                "incomplete MIR control dependence or invalid enum target path",
+            ));
+            continue;
+        }
+        let source = Path::new(&body.src_file_path)
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if !source.starts_with(&work) {
+            return Err("analysis source is outside the crate copy".into());
+        }
+        let [first, second] = signature.parameters.as_slice() else {
+            return Err("invalid enum target signature".into());
+        };
+        match (first, second) {
+            (ValueType::UnitEnum(ty), ValueType::I32)
+            | (ValueType::I32, ValueType::UnitEnum(ty))
+                if (1..=32).contains(&ty.variants.len()) => {}
+            _ => return Err("invalid enum target signature".into()),
+        }
+        signatures.insert(name.clone(), signature.clone());
+        functions.push(Callable {
+            name: name.clone(),
+            source,
+            layout: signature.parameters.clone(),
+            method_chain: Vec::new(),
+        });
+    }
     let mut generics = GenericSignatures::new();
     let mut generic_trace_ids = BTreeSet::new();
     let mut generic_struct_keys = BTreeSet::new();
@@ -634,9 +694,9 @@ pub fn search_with_options(
             let Some(body) =
                 body.filter(|_| identifier(&name) && source.as_ref() == Some(&library_source))
             else {
-                skipped.push(format!(
-                    "generic function {name}: unsupported source or MIR"
-                ));
+                let reason = "unsupported source or MIR";
+                skipped.push(format!("generic function {name}: {reason}"));
+                skipped_items.push(engine_skip("generic_function", name, reason));
                 continue;
             };
             if signatures.contains_key(&name) || !generic_trace_ids.insert(body.trace_id) {
@@ -654,7 +714,9 @@ pub fn search_with_options(
             let key = target.ty.rust_path();
             let source = Path::new(&target.src_file_path).canonicalize().ok();
             if !target.ty.valid_path() || source.as_ref() != Some(&library_source) {
-                skipped.push(format!("generic struct {key}: unsupported path or source"));
+                let reason = "unsupported path or source";
+                skipped.push(format!("generic struct {key}: {reason}"));
+                skipped_items.push(engine_skip("generic_struct", key, reason));
                 continue;
             }
             if structs.insert(key.clone(), target.definition).is_some() {
@@ -681,9 +743,9 @@ pub fn search_with_options(
                             .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
                 })
             else {
-                skipped.push(format!(
-                    "generic struct consumer {name}: unsupported source, signature or MIR"
-                ));
+                let reason = "unsupported source, signature or MIR";
+                skipped.push(format!("generic struct consumer {name}: {reason}"));
+                skipped_items.push(engine_skip("generic_struct_consumer", name, reason));
                 continue;
             };
             if generics.contains_key(&name)
@@ -727,10 +789,9 @@ pub fn search_with_options(
                     && structs.contains_key(&method.call.owner)
                     && source.as_ref() == Some(&library_source)
             }) else {
-                skipped.push(format!(
-                    "method {}: unsupported owner, visibility, source or MIR",
-                    method.path
-                ));
+                let reason = "unsupported owner, visibility, source or MIR";
+                skipped.push(format!("method {}: {reason}", method.path));
+                skipped_items.push(engine_skip("method", method.path, reason));
                 continue;
             };
             if method.call.generic_owner.is_some() {
@@ -741,10 +802,22 @@ pub fn search_with_options(
             }
         }
     }
+    let mut planned_owners = BTreeSet::new();
     for owner in structs.keys() {
         let Some(chain) = methods::plan(owner, &methods) else {
+            if methods.values().any(|method| &method.owner == owner) {
+                skipped_items.push(SkippedItem {
+                    scope: SkipScope::MethodSequence,
+                    ..engine_skip(
+                        "method_sequence",
+                        owner.as_str(),
+                        "no supported constructor/read/update sequence",
+                    )
+                });
+            }
             continue;
         };
+        planned_owners.insert(owner);
         let layout = chain
             .iter()
             .flat_map(|call| &methods[call].signature.parameters)
@@ -758,11 +831,56 @@ pub fn search_with_options(
             method_chain: chain,
         });
     }
+    let planned_methods: BTreeSet<_> = functions
+        .iter()
+        .flat_map(|target| &target.method_chain)
+        .collect();
+    for (path, method) in &methods {
+        if !planned_methods.contains(path) && planned_owners.contains(&method.owner) {
+            skipped_items.push(SkippedItem {
+                scope: SkipScope::MethodSequence,
+                ..engine_skip(
+                    "method",
+                    path.as_str(),
+                    "not selected for the bounded sequence",
+                )
+            });
+        }
+    }
+    skipped_items.retain(|item| {
+        if item.scope != SkipScope::Api {
+            return true;
+        }
+        match item.kind.as_str() {
+            "function" | "generic_function" | "generic_struct_consumer" => {
+                !signatures.contains_key(&item.path) && !generics.contains_key(&item.path)
+            }
+            "struct" => {
+                !structs.contains_key(&item.path)
+                    && !generic_struct_keys.iter().any(|key| {
+                        key.split_once("::<")
+                            .is_some_and(|(path, _)| path == item.path)
+                    })
+            }
+            "method" => !methods.contains_key(&item.path),
+            _ => true,
+        }
+    });
+    skipped_items.sort();
+    skipped_items.dedup();
+    let skip_report = SkipReport {
+        schema_version: SKIP_REPORT_SCHEMA_VERSION,
+        name: crate_name.clone(),
+        driver_report_available,
+        items: skipped_items,
+    };
+    write_json(&skipped_path, &skip_report)?;
     if functions.is_empty() {
-        return Err(
-            "no supported free functions, generic instantiations or inherent method sequences"
-                .into(),
-        );
+        return Err(format!(
+            "no supported free functions, generic instantiations or inherent method sequences ({}; details in {})",
+            skip_report.summary(5),
+            skipped_path.display()
+        ));
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
     for (name, inputs) in &mut corpus {
@@ -1184,6 +1302,7 @@ pub fn search_with_options(
         ],
         &[],
     )?;
+    write_archive_manifest(&runner, &archive)?;
     if let Some(dynamic) = dynamic {
         write_json(
             &output.join("branch-archive.json"),
@@ -1241,6 +1360,7 @@ impl ProgramCatalogs<'_> {
                     && signature.parameters.iter().all(|ty| match ty {
                         ValueType::GenericStruct(_) => schema_version >= 6,
                         ValueType::Str => schema_version >= 8,
+                        ValueType::UnitEnum(_) => schema_version >= 11,
                         _ => true,
                     })
             })
@@ -1346,12 +1466,47 @@ impl BatchContext<'_> {
     }
 }
 
-fn write_json(path: &Path, value: &Value) -> Result<()> {
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     fs::write(
         path,
         serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())
+}
+
+fn write_archive_manifest(runner: &Runner, archive: &[Candidate]) -> Result<()> {
+    #[derive(Default, Serialize)]
+    struct ModuleCases {
+        behavior_checks: Vec<u64>,
+        coverage_only: Vec<u64>,
+    }
+
+    let mut modules = BTreeMap::<&str, ModuleCases>::new();
+    for case in archive {
+        let cases = modules.entry(&case.source).or_default();
+        if case.expected_result.is_some() {
+            cases.behavior_checks.push(case.id);
+        } else {
+            cases.coverage_only.push(case.id);
+        }
+    }
+    let package = runner.selected.as_ref().ok_or("missing selected package")?;
+    let manifest = package
+        .manifest
+        .strip_prefix(&runner.root)
+        .map_err(|error| error.to_string())?;
+    write_json(
+        &runner.output.join("archive-import.json"),
+        &json!({
+            "schema_version": 1,
+            "package": package.name,
+            "manifest": manifest,
+            "toolchain": toolchain(),
+            "features": runner.cargo_features.features,
+            "no_default_features": runner.cargo_features.no_default_features,
+            "modules": modules,
+        }),
+    )
 }
 
 fn scalar_type(value: &Value) -> Option<ValueType> {
@@ -1408,7 +1563,7 @@ fn write_tests(
     for (file, original) in originals {
         let mut text = original.clone();
         if matches!(&output, TestOutput::Instrumented { library } if file.as_path() == *library) {
-            text.push_str("\npub mod rusty_monitor;\n");
+            text.push_str("\nmod rusty_monitor;\n");
         }
         let local: Vec<_> = cases
             .iter()
@@ -1631,6 +1786,7 @@ impl Runner {
             .env_remove("RU_HIR_REPORT")
             .env_remove("RU_ASSOCIATED_OUTPUT")
             .env_remove("RU_GENERIC_OUTPUT")
+            .env_remove("RU_SKIPPED_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_MIR_COMPARISON_CONSTANTS")
             .env_remove("RU_INSTRUMENT")
@@ -1684,4 +1840,25 @@ fn run_process(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn engine_skip(kind: &str, path: impl Into<String>, reason: &str) -> SkippedItem {
+    SkippedItem {
+        scope: SkipScope::Api,
+        stage: "engine".into(),
+        kind: kind.into(),
+        path: path.into(),
+        reason: reason.into(),
+    }
+}
+
+fn read_driver_skips(path: &Path, crate_name: &str) -> Result<Option<Vec<SkippedItem>>> {
+    if !path.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let report: SkipReport = read_json(path)?;
+    if report.schema_version != SKIP_REPORT_SCHEMA_VERSION || report.name != crate_name {
+        return Err("incompatible skipped-API report".into());
+    }
+    Ok(Some(report.items))
 }

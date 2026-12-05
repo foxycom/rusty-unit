@@ -63,6 +63,12 @@ The parser mode additionally handles public free functions with exactly one
 shared `&str` argument, including callable paths in modules. The result is
 discarded unless a configured check asserts the variant of a standard
 `Result` or the exact value of a standard `Duration` success payload.
+Free functions accessible from the crate root can also take one `i32` and
+one local, non-generic enum with 1–32 unit variants, in either order. The
+driver checks the definition paths and variant forms. The engine selects
+variant names by zero-based declaration index, not by discriminant, and
+discards the function's return value. Data-carrying enums, enum methods and
+cross-crate enums are not part of this slice.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
@@ -244,6 +250,15 @@ graphs remain outside dynamic activation.
 - `generic.json`: separate versioned catalog of compiler-approved generic
   instantiations, concrete generic struct definitions and their consumers.
   Missing output from an older driver is treated as no generic targets.
+- `skipped.json` (schema 1): sorted, deduplicated diagnostics from the driver
+  and engine. Each item records a scope (`api`, `instantiation`, or
+  `method_sequence`), stage, kind, path, and human-readable reason.
+  `driver_report_available` is false when an older driver did not export its
+  diagnostics; an empty report then does not imply full driver coverage. The
+  report also exists when analysis succeeds but leaves no runnable targets.
+  This is a report of observed exclusions, not an inventory of every public
+  export or a measure of API coverage. The legacy `summary.json` field
+  `skipped` remains unchanged.
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `evaluations.json`: versioned results from the instrumented batch, keyed by
   the same candidate IDs as `test-cases.json`.
@@ -258,19 +273,44 @@ graphs remain outside dynamic activation.
   programs that use borrow bindings and scopes use IR v4; explicit generic calls
   use IR v5 and the typed generic catalog; generic struct construction uses
   IR v6, associated calls on generic owners use IR v7, and string literals use
-  IR v8.
+  IR v8. Explicit parser variant and duration checks use IR v9 and v10;
+  fieldless enum variants use IR v11.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
   final copy, leaving ordinary Rust tests without runtime-helper calls.
 - `generated-tests/`: standalone formatted test modules. Each relative path
   identifies the original source file to which that module was appended in
-  `crate/` (for example, `generated-tests/src/lib.rs`). To import a module,
-  append its contents to the corresponding source file, not to an integration
-  test crate. Only the generated text is formatted, using the target's Rust
-  edition. A successful summary means the formatted modules passed replay.
+  `crate/` (for example, `generated-tests/src/lib.rs`). Only the generated text
+  is formatted, using the target's Rust edition.
+- `archive-import.json` (schema 1): written after uninstrumented verification.
+  It records the toolchain, selected package and workspace-relative manifest,
+  feature options, and each archived module's workspace-relative destination.
+  The IDs in `behavior_checks` have explicit corpus expectations; those in
+  `coverage_only` exercise code without asserting a result.
 - Stage `.stdout`/`.stderr` logs and separate Cargo target directories. Failed or
   timed-out runs are retained with logs instead of being mistaken for success.
+
+### Importing a verified archive
+
+Review the modules listed in `archive-import.json`. For each key in `modules`,
+append the corresponding file from `generated-tests/` to that source file
+in your workspace, with a separating newline. Do not copy it over the source
+file or put it under Cargo's integration test directory: the generated unit
+tests can rely on the original module's visibility context. If importing
+again, replace the prior generated module rather than adding a second
+`rusty_tests`. The engine never edits the input workspace.
+
+From the original workspace root, use the toolchain, package and feature options
+recorded in the manifest to replay with no compiler wrapper:
+
+```sh
+cargo +<toolchain> test --offline --locked --package <package> --lib -- rusty_tests::case_
+```
+
+Add `--no-default-features` or `--features <list>` before `--` as recorded.
+If the original did not ship a lockfile, use the resolved lockfile from
+`crate/Cargo.lock` in the workspace where you replay to match the verified run.
 
 ### Per-candidate evaluation
 

@@ -75,8 +75,11 @@ DynaMOSA also activates goals through unambiguous mixed Boolean/arm chains;
 the engine fixture verifies that an observed arm unlocks its nested Boolean
 goals, while the default edge does not. Archived test modules are formatted
 separately and replayed without instrumentation. Resume with broader crate inputs.
-The obsolete metrics tools have been retired. Track remaining legacy parity
-before retiring the reference code.
+The bounded legacy-parity audit is complete and the old reference trees are
+retired. The active checkpoint is now real-crate diagnostics and replay:
+inspect `skipped.json` before widening generation, and use
+`archive-import.json` to distinguish explicit behavior checks from
+coverage-only cases and replay exported modules in the original workspace.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
@@ -291,8 +294,8 @@ random search as an evolutionary or branch-fitness-guided implementation.
 
 There are already no Java/Gradle/JDBC/Redis dependencies in the active workspace.
 The legacy Gradle dependency/build files, settings and JDK selector were removed;
-do not restore them to run the modern project. Remaining Java files are source
-references, not an alternate supported application.
+do not restore them to run the modern project. The references are available
+only in Git history, not as an alternate supported application.
 
 - **Parity audit completed:**
   - Constructor, receiver, borrow/reborrow, generic bound, mutation, seeding,
@@ -392,11 +395,13 @@ generation. For broader use, prioritize:
 
 1. Workspace package selection and contained local paths are implemented.
    Keep binary targets and primary build scripts as separate extensions.
-2. Expand callable discovery and typed inputs against a real target crate.
-   Report which APIs were skipped and why before expanding generation policy.
-3. Make verified test modules easy to import into the original crate. Keep
-   coverage/smoke tests distinct from checks with explicit expected behavior;
-   current generated tests do not infer assertions.
+2. Use the versioned skip report to select one new callable family at a time.
+   The report distinguishes API exclusions, discarded instantiations and
+   method-sequence selection, and notes when an older driver supplied no
+   diagnostics. Existing HIR and summary formats remain compatible.
+3. Use the verified archive's import manifest to map modules back to the
+   source tree and reproduce the Cargo configuration. Coverage-only tests are
+   listed separately from explicit behavior checks; assertions are not inferred.
 
 ### Evaluation corpus smoke run
 
@@ -418,7 +423,7 @@ archived tests with 22/22 normal-flow blocks covered. The standalone
 The historical corpus was kept unchanged. With registry dependency support,
 the unmodified releases `gamie 0.14.0`, `humantime 2.4.0`, `quick-xml 0.42.0`,
 and `time 0.3.55` reached HIR/MIR export with their default features, but none
-exposed a callable eligible for the current generator. `lsd 1.2.0` is blocked by
+exposed an eligible callable at that checkpoint. `lsd 1.2.0` is blocked by
 its primary build script, and `tight 1.0.1` has no library target. The registry
 returned 404 for `toycrate`; keep the local fixture. A registry-backed
 integration test verifies generation and replay without lockfile changes.
@@ -457,6 +462,21 @@ passed instrumented execution and uninstrumented replay. Raising the expected
 nanoseconds by one failed the run and produced no successful archive. Other
 payload types and inference of expected values remain outside this slice.
 
+The [Quick-XML corpus](experiments/quick-xml-expectations.json) verifies
+`quick-xml 0.42.0` with default features (DynaMOSA, seed 42, budget 48).
+Both explicit `escape::unescape` result-variant checks passed. The run covered
+41/53 normal-flow blocks among selected bodies and replayed all seven archived
+tests without instrumentation. The generated monitor stays private so the
+crate's `deny(missing_docs)` policy can remain enabled.
+
+On the unchanged `time 0.3.55` release, IR v11 supports calls to
+`util::days_in_month` and `util::days_in_year_month` with a compiler-approved
+`Month` variant and an `i32`. At the same seed and budget, all 48 candidates
+passed and both archived tests replayed without instrumentation. Coverage was
+4/4 normal-flow blocks **in the two selected bodies**, not in their dependency
+`time-core`. The inputs are limited to named unit variants of a local enum;
+there is no general enum generator or return-value oracle.
+
 ## Deferred decision: serverless experiment storage
 
 Revisit whether PostgreSQL is necessary for experiment execution. The desired
@@ -465,9 +485,8 @@ Evaluate an embedded database such as SQLite versus structured result files,
 including concurrency, reproducibility, querying, and export of existing results.
 This is an open decision, not an instruction to replace PostgreSQL immediately.
 
-The legacy runtime also uses Redis for execution traces. Replacing PostgreSQL
-alone would not remove all server dependencies: trace transport/storage must be
-considered separately when implementing a fully serverless execution mode.
+The retired runtime used Redis for execution traces. The native runtime already
+uses local files for traces; experiment storage is a separate scaling decision.
 
 Before scaling beyond small local runs, decide between an embedded database and
 versioned result files using concurrent writers, interrupted-run recovery,
