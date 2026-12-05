@@ -337,17 +337,8 @@ pub fn search(config: Config) -> Result<Summary> {
             return Err("analysis source is outside the crate copy".into());
         }
         let parameters = parameters.unwrap();
-        let layout = parameters
-            .iter()
-            .flat_map(|ty| match ty {
-                ValueType::Struct(name) => structs[name]
-                    .fields
-                    .iter()
-                    .map(|f| f.ty.clone())
-                    .collect::<Vec<_>>(),
-                scalar => vec![scalar.clone()],
-            })
-            .collect();
+        let layout =
+            scalar_layout(&parameters, &structs).ok_or("unsupported free-function layout")?;
         functions.push(Callable {
             name: name.into(),
             source,
@@ -364,12 +355,17 @@ pub fn search(config: Config) -> Result<Summary> {
     }
     let mut generics = GenericSignatures::new();
     let mut generic_trace_ids = BTreeSet::new();
+    let mut generic_struct_keys = BTreeSet::new();
     if generic_path
         .try_exists()
         .map_err(|error| error.to_string())?
     {
         let catalog: generic::Catalog = read_json(&generic_path)?;
-        if catalog.schema_version != generic::SCHEMA_VERSION || catalog.name != crate_name {
+        if !(1..=generic::SCHEMA_VERSION).contains(&catalog.schema_version)
+            || catalog.name != crate_name
+            || (catalog.schema_version == 1
+                && (!catalog.structs.is_empty() || !catalog.struct_consumers.is_empty()))
+        {
             return Err("incompatible generic-call catalog".into());
         }
         for target in catalog.targets {
@@ -397,6 +393,56 @@ pub fn search(config: Config) -> Result<Summary> {
                 method_chain: Vec::new(),
             });
             generics.insert(name, target.instantiation);
+        }
+        for target in catalog.structs {
+            let key = target.ty.rust_path();
+            let source = Path::new(&target.src_file_path).canonicalize().ok();
+            if !target.ty.valid_path() || source.as_ref() != Some(&library_source) {
+                skipped.push(format!("generic struct {key}: unsupported path or source"));
+                continue;
+            }
+            if structs.insert(key.clone(), target.definition).is_some() {
+                return Err("duplicate struct in generic-call catalog".into());
+            }
+            generic_struct_keys.insert(key);
+        }
+        for consumer in catalog.struct_consumers {
+            let name = consumer.path;
+            let source = Path::new(&consumer.src_file_path).canonicalize().ok();
+            let body = bodies.get(name.as_str()).filter(|body| {
+                body.control_dependence.status == "complete"
+                    && body.src_file_path == consumer.src_file_path
+            });
+            let Some(layout) =
+                scalar_layout(&consumer.signature.parameters, &structs).filter(|_| {
+                    body.is_some()
+                        && identifier(&name)
+                        && source.as_ref() == Some(&library_source)
+                        && consumer
+                            .signature
+                            .parameters
+                            .iter()
+                            .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
+                })
+            else {
+                skipped.push(format!(
+                    "generic struct consumer {name}: unsupported source, signature or MIR"
+                ));
+                continue;
+            };
+            if generics.contains_key(&name)
+                || signatures
+                    .insert(name.clone(), consumer.signature)
+                    .is_some()
+            {
+                return Err("duplicate consumer in generic-call catalog".into());
+            }
+            functions.push(Callable {
+                name,
+                source: library_source.clone(),
+                layout,
+                method_chain: Vec::new(),
+            });
         }
     }
     let mut methods = MethodSignatures::new();
@@ -531,8 +577,22 @@ pub fn search(config: Config) -> Result<Summary> {
         );
         programs.push(json!({"id": case.id, "program": program}));
     }
+    let compatible_structs: BTreeMap<_, _> = structs
+        .iter()
+        .filter(|(key, _)| schema_version >= 6 || !generic_struct_keys.contains(*key))
+        .collect();
+    let compatible_signatures: BTreeMap<_, _> = signatures
+        .iter()
+        .filter(|(_, signature)| {
+            schema_version >= 6
+                || !signature
+                    .parameters
+                    .iter()
+                    .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
+        })
+        .collect();
     let mut ir = json!({
-        "schema_version": schema_version, "signatures": &signatures, "structs": &structs,
+        "schema_version": schema_version, "signatures": compatible_signatures, "structs": compatible_structs,
         "cases": programs
     });
     if uses_methods {
@@ -542,7 +602,7 @@ pub fn search(config: Config) -> Result<Summary> {
             .collect();
         ir["methods"] = json!(compatible);
     }
-    if schema_version >= 5 {
+    if candidates.iter().any(|case| case.type_argument.is_some()) {
         ir["generics"] = json!(generics);
     }
     fs::write(
@@ -710,6 +770,25 @@ fn scalar_type(value: &Value) -> Option<ValueType> {
     } else {
         None
     }
+}
+
+fn scalar_layout(parameters: &[ValueType], structs: &Structs) -> Option<Vec<ValueType>> {
+    let mut slots = Vec::new();
+    for parameter in parameters {
+        if let Some(key) = parameter.owned_struct_key() {
+            for field in &structs.get(key.as_ref())?.fields {
+                if !matches!(field.ty, ValueType::I32 | ValueType::Bool) {
+                    return None;
+                }
+                slots.push(field.ty.clone());
+            }
+        } else if matches!(parameter, ValueType::I32 | ValueType::Bool) {
+            slots.push(parameter.clone());
+        } else {
+            return None;
+        }
+    }
+    Some(slots)
 }
 
 fn identifier(text: &str) -> bool {

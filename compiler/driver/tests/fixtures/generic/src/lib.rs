@@ -44,3 +44,40 @@ pub fn projected<T: Iterator>(mut value: T) -> Option<T::Item> {
 pub fn ordinary(value: i32) -> i32 {
     value
 }
+
+pub struct Packet<T> {
+    pub payload: T,
+    pub enabled: bool,
+}
+
+pub struct Restricted<T: Measure> {
+    pub payload: T,
+}
+
+pub struct Hidden<T> {
+    payload: T,
+}
+
+pub struct Nested<T> {
+    pub payload: Packet<T>,
+}
+
+pub fn consume_i32(packet: Packet<i32>) -> i32 {
+    packet.payload
+}
+
+pub fn consume_bool(packet: Packet<bool>) -> bool {
+    packet.payload && packet.enabled
+}
+
+pub fn consume_restricted(packet: Restricted<i32>) -> i32 {
+    packet.payload
+}
+
+pub fn consume_hidden(packet: Hidden<i32>) -> i32 {
+    packet.payload
+}
+
+pub fn consume_wide(packet: Packet<u32>) -> u32 {
+    packet.payload
+}

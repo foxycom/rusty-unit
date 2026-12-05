@@ -170,12 +170,29 @@ Inputs and outputs use scalars or the type parameter, with unit also allowed
 as output. It tests `i32` then `bool` against rustc's trait solver, without
 assuming the function's generic bounds are already true. Unproven candidates
 are reported and not exported. The driver selects at most one type per body.
-Lifetime or const parameters, projections in signatures, and generic
-structs or impls are outside this subset.
+Lifetime or const parameters, projections in signatures, and generic impls
+are outside this subset.
 
 The MIR export and runtime instrumentation identify the generic **definition**,
 not independent monomorphizations. The catalog records the selected type
 separately so the engine can emit an explicitly instantiated call.
+
+### Concrete generic structs
+
+The same export uses schema 2 when it includes concrete struct definitions or
+consumers. For public, named crate-root structs with one type parameter, the
+driver checks `i32` and `bool` against rustc's trait solver and substitutes the
+valid arguments into each public field using compiler type queries. Field
+declarations must be scalar or be the type parameter itself. Nested generic
+fields, associated types, private fields, and other concrete arguments are
+skipped with a diagnostic.
+
+The catalog also lists supported public, monomorphic, crate-root free functions
+taking these structs by value, with optional scalar arguments and scalar or
+unit output. MIR and instrumentation identify each consumer by its own name,
+not by the struct's name. These definitions and consumers do not change the
+legacy HIR payload. Catalogs with only generic free-function targets keep
+schema 1.
 
 ## Read-only MIR and control dependence
 

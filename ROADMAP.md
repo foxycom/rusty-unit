@@ -50,6 +50,7 @@ complete replacement for the old generator's typed test-case model.
 - [x] Associated functions and methods with explicit receiver metadata for the supported subset.
 - [x] Shared/mutable references, moves, lexical scopes and reborrows in bounded inherent method sequences.
 - [x] One compiler-checked scalar instantiation per supported generic free function.
+- [x] Bounded generic named structs with compiler-resolved fields and by-value consumers.
 - [ ] Generic structs/impls and richer trait-bound handling.
 - [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
 
@@ -57,14 +58,14 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: a compiler-checked scalar instantiation of a generic
-free function (4a). Resume with 4b: bounded construction of a generic named
-struct. The primitive demo still
+Last completed milestone: construction and one-time by-value use of concrete
+generic named structs (4b). Resume with 4c: bounded generic impls, followed by
+associated type projections. The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. The method, borrow and generic demos are
-available via `make method-example`, `make borrow-example` and `make generic-example`.
+test count for future milestones. Use `make generic-struct-example` for the
+latest slice, alongside the method, borrow and generic free-function demos.
 
 For every implementation slice:
 
@@ -185,9 +186,12 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   and signature. `make generic-example` generates, measures and archives
   `measure::<i32>`; a driver fixture and rustc reject `measure::<bool>`.
   The coverage identity is the definition, not an individual monomorphization.
-- **4b — Next: bounded generic named structs.** Extend the finite catalog to
-  concrete struct types and their constructors. Verify field substitution and
-  one-time by-value use; do not infer Copy from scalar type arguments.
+- **4b — Implemented: bounded generic named structs.** The catalog records
+  compiler-checked `i32`/`bool` instantiations and scalar fields of named
+  crate-root structs, plus monomorphic by-value consumers. IR v6 keeps the
+  concrete types distinct and never infers Copy. The generic struct example
+  instruments, measures and archives both instantiations; fixtures reject
+  unsatisfied bounds, unsupported fields, type mismatches and reuse after move.
 - **4c — Generic impls and associated types.** Resolve obligations and
   projections with compiler facts. Bound the instantiation and search depth
   to avoid recursive constructor/type expansion, and keep recording the chosen
@@ -244,6 +248,8 @@ references, not an alternate supported application.
   invalid ownership transitions.
 - `crates/core/tests/generic_case.rs`: type argument validation and concrete
   generic call rendering.
+- `crates/core/tests/generic_struct_case.rs`: concrete field/type checking and
+  conservative moves of generic named structs.
 - `crates/engine/tests/search.rs`: real Cargo execution, original-source integrity,
   seeded reproducibility, failed-test exclusion, process-group timeout, IR output,
   archive verification and compiler rejection of non-Copy reuse.
@@ -251,7 +257,7 @@ references, not an alternate supported application.
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
   Focused associated-call and generic fixtures are in separate smoke modules.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
-  Re-run the primitive, struct, method, borrow and generic CLI examples when generation/execution
+  Re-run the primitive, struct, method, borrow, generic and generic-struct CLI examples when generation/execution
   changes. Never equate a pure serialization snapshot with a
   successful generated-code compilation and instrumented execution.
 

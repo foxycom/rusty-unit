@@ -1,10 +1,11 @@
 //! Typed test-case IR. No source snippets are accepted.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::associated::{MethodSignatures, ReceiverMode};
-use crate::generic::{GenericSignatures, ScalarArgument};
+use crate::generic::{GenericSignatures, GenericStructType, ScalarArgument};
 
 mod ownership;
 use ownership::{Access, Ownership};
@@ -18,7 +19,26 @@ pub enum ValueType {
     I32,
     Bool,
     Struct(String),
+    GenericStruct(GenericStructType),
     Reference { owner: String, mutable: bool },
+}
+
+impl ValueType {
+    pub fn owned_struct_key(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Struct(name) => Some(Cow::Borrowed(name)),
+            Self::GenericStruct(ty) => Some(Cow::Owned(ty.rust_path())),
+            _ => None,
+        }
+    }
+
+    fn construction_version(&self) -> u32 {
+        match self {
+            Self::Struct(_) => 2,
+            Self::GenericStruct(_) => 6,
+            _ => 1,
+        }
+    }
 }
 
 /// Compatibility name for the initial scalar IR API. New code uses ValueType.
@@ -86,6 +106,11 @@ pub enum Statement {
         name: String,
         fields: Vec<FieldValue>,
     },
+    ConstructGeneric {
+        result: ValueId,
+        ty: GenericStructType,
+        fields: Vec<FieldValue>,
+    },
     Call {
         function: String,
         arguments: Vec<ValueId>,
@@ -135,15 +160,12 @@ impl TestCase {
             result: None,
         });
         let program = Self {
-            schema_version: if signature
+            schema_version: signature
                 .parameters
                 .iter()
-                .any(|ty| matches!(ty, ValueType::Struct(_)))
-            {
-                2
-            } else {
-                1
-            },
+                .map(ValueType::construction_version)
+                .max()
+                .unwrap_or(1),
             statements,
         };
         program.validate_with_structs(signatures, structs)?;
@@ -202,7 +224,7 @@ impl TestCase {
             let value = match ty {
                 ValueType::I32 => Literal::I32(input),
                 ValueType::Bool => Literal::Bool(input != 0),
-                ValueType::Struct(_) => {
+                ValueType::Struct(_) | ValueType::GenericStruct(_) => {
                     return Err("nested struct generation is not supported yet".into());
                 }
                 ValueType::Reference { .. } => {
@@ -214,8 +236,8 @@ impl TestCase {
             Ok(id)
         }
         for parameter in parameters {
-            if let ValueType::Struct(name) = parameter {
-                let definition = structs.get(name).ok_or("unknown struct")?;
+            if let Some(name) = parameter.owned_struct_key() {
+                let definition = structs.get(name.as_ref()).ok_or("unknown struct")?;
                 let mut fields = Vec::new();
                 for field in &definition.fields {
                     fields.push(FieldValue {
@@ -224,10 +246,17 @@ impl TestCase {
                     });
                 }
                 let result = ValueId(statements.len() as u32);
-                statements.push(Statement::Construct {
-                    result,
-                    name: name.clone(),
-                    fields,
+                statements.push(match parameter {
+                    ValueType::GenericStruct(ty) => Statement::ConstructGeneric {
+                        result,
+                        ty: ty.clone(),
+                        fields,
+                    },
+                    _ => Statement::Construct {
+                        result,
+                        name: name.into_owned(),
+                        fields,
+                    },
                 });
                 arguments.push(result);
             } else {
@@ -293,7 +322,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=5) {
+        if !matches!(self.schema_version, 1..=6) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -313,30 +342,24 @@ impl TestCase {
                             "statement {index}: struct construction requires IR v2 or newer and a valid type path"
                         ));
                     }
-                    let definition = structs
-                        .get(name)
-                        .ok_or_else(|| format!("statement {index}: unknown struct {name}"))?;
-                    if fields.len() != definition.fields.len() {
-                        return Err(format!("statement {index}: wrong field count"));
-                    }
-                    let mut names = BTreeSet::new();
-                    for field in fields {
-                        if field.name.contains("::")
-                            || !valid_path(&field.name)
-                            || !names.insert(&field.name)
-                        {
-                            return Err(format!("statement {index}: invalid or duplicate field"));
-                        }
-                        let expected = definition
-                            .fields
-                            .iter()
-                            .find(|f| f.name == field.name)
-                            .ok_or_else(|| {
-                                format!("statement {index}: unknown field {}", field.name)
-                            })?;
-                        ownership.take(field.value, &expected.ty, structs, index)?;
-                    }
+                    check_fields(&mut ownership, structs, name, fields, false, index)?;
                     Some((*result, ValueType::Struct(name.clone())))
+                }
+                Statement::ConstructGeneric { result, ty, fields } => {
+                    if self.schema_version < 6 || !ty.valid_path() {
+                        return Err(format!(
+                            "statement {index}: generic struct construction requires IR v6 and a valid crate-root path"
+                        ));
+                    }
+                    check_fields(
+                        &mut ownership,
+                        structs,
+                        &ty.rust_path(),
+                        fields,
+                        true,
+                        index,
+                    )?;
+                    Some((*result, ValueType::GenericStruct(ty.clone())))
                 }
                 Statement::Call {
                     function,
@@ -522,8 +545,10 @@ impl TestCase {
         let Output::Value(ty) = &signature.output else {
             return Err(format!("statement {index}: return value cannot be bound"));
         };
-        if let ValueType::Struct(name) = ty {
-            if self.schema_version < 2 || !structs.contains_key(name) {
+        if let Some(name) = ty.owned_struct_key() {
+            if self.schema_version < ty.construction_version()
+                || !structs.contains_key(name.as_ref())
+            {
                 return Err(format!(
                     "statement {index}: unknown or unsupported result struct"
                 ));
@@ -658,11 +683,13 @@ impl TestCase {
                         "let {destination} = crate::{function}{type_argument}({arguments});\n"
                     ));
                 }
-                Statement::Construct {
-                    result,
-                    name,
-                    fields,
-                } => {
+                Statement::Construct { result, fields, .. }
+                | Statement::ConstructGeneric { result, fields, .. } => {
+                    let name = match statement {
+                        Statement::Construct { name, .. } => Cow::Borrowed(name.as_str()),
+                        Statement::ConstructGeneric { ty, .. } => Cow::Owned(ty.rust_path()),
+                        _ => unreachable!(),
+                    };
                     let fields = fields
                         .iter()
                         .map(|field| format!("{}: value_{}", field.name, field.value.0))
@@ -691,6 +718,40 @@ impl TestCase {
         }
         Ok(text)
     }
+}
+
+fn check_fields(
+    ownership: &mut Ownership,
+    structs: &Structs,
+    name: &str,
+    fields: &[FieldValue],
+    scalar_only: bool,
+    index: usize,
+) -> Result<(), String> {
+    let definition = structs
+        .get(name)
+        .ok_or_else(|| format!("statement {index}: unknown struct {name}"))?;
+    if fields.len() != definition.fields.len() {
+        return Err(format!("statement {index}: wrong field count"));
+    }
+    let mut names = BTreeSet::new();
+    for field in fields {
+        if field.name.contains("::") || !valid_path(&field.name) || !names.insert(&field.name) {
+            return Err(format!("statement {index}: invalid or duplicate field"));
+        }
+        let expected = definition
+            .fields
+            .iter()
+            .find(|f| f.name == field.name)
+            .ok_or_else(|| format!("statement {index}: unknown field {}", field.name))?;
+        if scalar_only && !matches!(expected.ty, ValueType::I32 | ValueType::Bool) {
+            return Err(format!(
+                "statement {index}: unsupported generic struct field type"
+            ));
+        }
+        ownership.take(field.value, &expected.ty, structs, index)?;
+    }
+    Ok(())
 }
 
 /// Syntactic ASCII path check; visibility still requires analyzed compiler facts.

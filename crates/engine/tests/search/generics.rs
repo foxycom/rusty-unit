@@ -28,6 +28,7 @@ fn generic_search_saves_the_proven_type_and_verifies_the_archive() {
     let result = fixture.0.join("generic");
     let catalog: Catalog =
         serde_json::from_slice(&fs::read(result.join("generic.json")).unwrap()).unwrap();
+    assert_eq!(catalog.schema_version, 1);
     assert_eq!(catalog.targets.len(), 1);
     assert_eq!(
         catalog.targets[0].instantiation.type_argument,

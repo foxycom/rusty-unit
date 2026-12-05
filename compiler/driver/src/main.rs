@@ -12,6 +12,7 @@ extern crate rustc_trait_selection;
 mod associated;
 mod branch;
 mod generic;
+mod generic_struct;
 mod hir;
 mod instrument;
 mod mir;

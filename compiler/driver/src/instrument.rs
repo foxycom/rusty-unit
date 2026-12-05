@@ -54,6 +54,8 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
         Node::Item(item) if matches!(item.kind, ItemKind::Fn { .. }) => {
             let eligible = if tcx.generics_of(def).count() == 0 {
                 crate::hir::function(tcx, item).is_ok()
+                    || crate::generic_struct::consumer(tcx, item)
+                        .is_some_and(|target| target.is_ok())
             } else {
                 crate::generic::target(tcx, item, false).is_ok()
             };

@@ -34,6 +34,7 @@ The HIR/MIR artifacts and skipped candidate functions are retained for inspectio
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
 generic free functions it samples the driver-selected concrete scalar signature.
+It can also construct eligible concrete named structs for by-value consumers.
 Escaping references, nested structs, arbitrary ownership-aware sequences, mutation and
 DynaMOSA remain future milestones.
 
@@ -53,7 +54,8 @@ crate code and is not a security sandbox. Windows execution is not supported yet
 - `associated.json`: separate versioned catalog of supported inherent calls.
   An older driver that does not write this file can still run the free-function baseline.
 - `generic.json`: separate versioned catalog of compiler-approved generic
-  instantiations. Missing output from an older driver is treated as no generic targets.
+  instantiations, concrete generic struct definitions and their consumers.
+  Missing output from an older driver is treated as no generic targets.
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
@@ -64,7 +66,7 @@ crate code and is not a security sandbox. Windows execution is not supported yet
   individual scalar programs remain IR v1, struct programs use IR v2, and
   associated programs use IR v3 with a separate method signature catalog;
   programs that use borrow bindings and scopes use IR v4; explicit generic calls
-  use IR v5 and the typed generic catalog.
+  use IR v5 and the typed generic catalog; generic struct construction uses IR v6.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -142,3 +144,17 @@ Coverage objectives refer to the generic definition's MIR. The engine credits
 its blocks only to tests that directly select that generic target, not to
 other generated tests that happen to enter the body indirectly. The raw trace
 does not identify monomorphizations, including any calls within that target.
+
+## Generic named-struct milestone
+
+`make generic-struct-example` constructs `Packet<i32>` and `Packet<bool>`
+from their compiler-resolved scalar fields, passes each instance by value
+to a matching monomorphic free function, and reruns the archive without
+instrumentation. The type argument is saved in each generic construction
+statement, and the struct field catalog uses its concrete key (e.g.
+`Packet::<i32>`). Samples follow parameter order, then field declaration order.
+
+Runs that generate a generic construction use schema 6 for the summary and IR
+container. They do not add a generic function type argument to the consumer:
+`consume_i32` itself is not generic. When no such candidates are generated,
+older schemas omit these extra structs and signatures.

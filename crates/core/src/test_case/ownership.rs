@@ -155,8 +155,8 @@ impl Ownership {
             ));
         }
         self.check(id, expected, Access::Move, index)?;
-        if let ValueType::Struct(name) = expected {
-            if !structs.contains_key(name) {
+        if let Some(name) = expected.owned_struct_key() {
+            if !structs.contains_key(name.as_ref()) {
                 return Err(format!("statement {index}: unknown struct type"));
             }
             // Until compiler trait facts are available, all structs are moved.

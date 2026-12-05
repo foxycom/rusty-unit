@@ -109,25 +109,7 @@ fn check_item(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<DefId, String> {
 }
 
 pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, String> {
-    let ItemKind::Fn { sig, .. } = item.kind else {
-        return Err("not a free function".into());
-    };
-    if sig.header.is_unsafe() {
-        return Err("unsafe functions are not supported".into());
-    }
-    if sig.header.is_async() {
-        return Err("async functions are not supported".into());
-    }
-    let def_id = check_item(tcx, item)?;
-    let sig = tcx
-        .normalize_erasing_regions(
-            ty::TypingEnv::non_body_analysis(tcx, def_id),
-            tcx.fn_sig(def_id).instantiate_identity(),
-        )
-        .skip_binder();
-    if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
-        return Err("non-Rust ABIs and variadic functions are not supported".into());
-    }
+    let (def_id, sig) = checked_function(tcx, item)?;
     let params = sig
         .inputs()
         .iter()
@@ -148,6 +130,32 @@ pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, Str
         is_public: tcx.visibility(def_id).is_public(),
         generics: Vec::new(),
     })
+}
+
+pub(crate) fn checked_function<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    item: &Item<'_>,
+) -> Result<(DefId, ty::FnSig<'tcx>), String> {
+    let ItemKind::Fn { sig, .. } = item.kind else {
+        return Err("not a free function".into());
+    };
+    if sig.header.is_unsafe() {
+        return Err("unsafe functions are not supported".into());
+    }
+    if sig.header.is_async() {
+        return Err("async functions are not supported".into());
+    }
+    let def_id = check_item(tcx, item)?;
+    let sig = tcx
+        .normalize_erasing_regions(
+            ty::TypingEnv::non_body_analysis(tcx, def_id),
+            tcx.fn_sig(def_id).instantiate_identity(),
+        )
+        .skip_binder();
+    if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
+        return Err("non-Rust ABIs and variadic functions are not supported".into());
+    }
+    Ok((def_id, sig))
 }
 
 fn struct_init(

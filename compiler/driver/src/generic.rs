@@ -3,20 +3,31 @@ use std::path::Path;
 use rustc_hir::{Item, ItemKind};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
-use rustc_span::def_id::{CRATE_DEF_ID, LOCAL_CRATE, LocalDefId};
+use rustc_span::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
 
 use rusty_unit_core::generic::{Catalog, Instantiation, SCHEMA_VERSION, ScalarArgument, Target};
 use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
 
 pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
+    let structs = crate::generic_struct::definitions(tcx);
+    let struct_consumers = crate::generic_struct::collect(tcx, true)
+        .into_iter()
+        .map(|(_, consumer)| consumer)
+        .collect::<Vec<_>>();
     let catalog = Catalog {
-        schema_version: SCHEMA_VERSION,
+        schema_version: if structs.is_empty() && struct_consumers.is_empty() {
+            1
+        } else {
+            SCHEMA_VERSION
+        },
         name: tcx.crate_name(LOCAL_CRATE).to_string(),
         targets: collect(tcx, true)
             .into_iter()
             .map(|(_, target)| target)
             .collect(),
+        structs,
+        struct_consumers,
     };
     crate::output::write(
         output,
@@ -65,27 +76,10 @@ pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Tar
     {
         return Err("only public, safe, synchronous crate-root functions are supported".into());
     }
-    let generics = tcx.generics_of(id);
-    if generics.parent_count != 0
-        || !matches!(generics.own_params.as_slice(), [param] if matches!(param.kind, ty::GenericParamDefKind::Type { synthetic: false, .. }))
-        || generics.has_late_bound_regions.is_some()
-    {
-        return Err(
-            "exactly one explicit type parameter and no lifetime or const parameters are supported"
-                .into(),
-        );
-    }
+    check_bounds(tcx, id)?;
     let path = tcx.def_path_str(id);
     if !valid_path(&path) || path.contains("::") {
         return Err("unsupported function path".into());
-    }
-    let clauses = tcx.clauses_of(id);
-    if clauses.parent.is_some() || clauses.clauses.iter().any(|(clause, _)| {
-        let kind = clause.kind();
-        !kind.bound_vars().is_empty() || !matches!(kind.skip_binder(), ty::ClauseKind::Trait(predicate)
-            if predicate.trait_ref.args.len() == 1 && matches!(predicate.self_ty().kind(), TyKind::Param(_)))
-    }) {
-        return Err("only simple trait bounds on the type parameter are supported".into());
     }
     let original = tcx.fn_sig(id);
     let identity = original.instantiate_identity().skip_binder();
@@ -107,20 +101,9 @@ pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Tar
     }
     let src_file_path = crate::hir::source_path(tcx, item.span)?;
     let mut chosen = None;
-    for (type_argument, concrete) in [
-        (ScalarArgument::I32, tcx.types.i32),
-        (ScalarArgument::Bool, tcx.types.bool),
-    ] {
-        let args = tcx.mk_args(&[concrete.into()]);
-        let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
-        let ocx = ObligationCtxt::new(&infcx);
-        let param_env = ty::ParamEnv::empty();
-        let cause = ObligationCause::dummy();
-        for (clause, _) in clauses.instantiate_own(tcx, args) {
-            let clause = ocx.normalize(&cause, param_env, clause);
-            ocx.register_obligation(Obligation::new(tcx, cause.clone(), param_env, clause));
-        }
-        let result = if ocx.evaluate_obligations_error_on_ambiguity().no_errors() {
+    for type_argument in ScalarArgument::SUPPORTED {
+        let args = scalar_args(tcx, type_argument);
+        let result = prove_bounds(tcx, id, args).and_then(|()| {
             let sig = tcx
                 .normalize_erasing_regions(
                     ty::TypingEnv::fully_monomorphized(),
@@ -128,9 +111,7 @@ pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Tar
                 )
                 .skip_binder();
             scalar_signature(sig.inputs(), sig.output())
-        } else {
-            Err("trait obligations not proven")
-        };
+        });
         match result {
             Ok(signature) if chosen.is_none() => {
                 chosen = Some(Instantiation {
@@ -175,10 +156,58 @@ fn scalar_signature(inputs: &[Ty<'_>], output: Ty<'_>) -> Result<Signature, &'st
     })
 }
 
-fn scalar(ty: Ty<'_>) -> Result<ValueType, &'static str> {
+pub fn scalar(ty: Ty<'_>) -> Result<ValueType, &'static str> {
     match ty.kind() {
         TyKind::Int(ty::IntTy::I32) => Ok(ValueType::I32),
         TyKind::Bool => Ok(ValueType::Bool),
         _ => Err("unsupported concrete signature type"),
     }
+}
+
+pub fn scalar_args(tcx: TyCtxt<'_>, argument: ScalarArgument) -> ty::GenericArgs<'_> {
+    let concrete = match argument {
+        ScalarArgument::I32 => tcx.types.i32,
+        ScalarArgument::Bool => tcx.types.bool,
+    };
+    tcx.mk_args(&[concrete.into()])
+}
+
+pub fn check_bounds(tcx: TyCtxt<'_>, id: DefId) -> Result<(), &'static str> {
+    let generics = tcx.generics_of(id);
+    if generics.parent_count != 0
+        || !matches!(generics.own_params.as_slice(), [param] if matches!(param.kind, ty::GenericParamDefKind::Type { synthetic: false, .. }))
+        || generics.has_late_bound_regions.is_some()
+    {
+        return Err(
+            "exactly one explicit type parameter and no lifetime or const parameters are supported",
+        );
+    }
+    let clauses = tcx.clauses_of(id);
+    if clauses.parent.is_some() || clauses.clauses.iter().any(|(clause, _)| {
+        let kind = clause.kind();
+        !kind.bound_vars().is_empty() || !matches!(kind.skip_binder(), ty::ClauseKind::Trait(predicate)
+            if predicate.trait_ref.args.len() == 1 && matches!(predicate.self_ty().kind(), TyKind::Param(_)))
+    }) {
+        return Err("only simple trait bounds on the type parameter are supported");
+    }
+    Ok(())
+}
+
+pub fn prove_bounds<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    id: DefId,
+    args: ty::GenericArgs<'tcx>,
+) -> Result<(), &'static str> {
+    let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
+    let ocx = ObligationCtxt::new(&infcx);
+    let param_env = ty::ParamEnv::empty();
+    let cause = ObligationCause::dummy();
+    for (clause, _) in tcx.clauses_of(id).instantiate_own(tcx, args) {
+        let clause = ocx.normalize(&cause, param_env, clause);
+        ocx.register_obligation(Obligation::new(tcx, cause.clone(), param_env, clause));
+    }
+    if !ocx.evaluate_obligations_error_on_ambiguity().no_errors() {
+        return Err("trait obligations not proven");
+    }
+    Ok(())
 }
