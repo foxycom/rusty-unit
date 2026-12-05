@@ -41,6 +41,140 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
+    use rusty_unit_core::associated::MethodSignatures;
+    use rusty_unit_core::mir_model::Analysis;
+    use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
+
+    let source = include_str!("../examples/methods/src/lib.rs");
+    let fixture = Fixture::new(source);
+    let run = |name| {
+        let mut config = fixture.config(name);
+        config.samples = 8;
+        search(config).unwrap()
+    };
+    let first = run("methods");
+    let second = run("repeat");
+    assert_eq!(first.schema_version, 3);
+    assert_eq!(first.candidates, second.candidates);
+    assert_eq!(first.archive, second.archive);
+    assert_eq!(first.passed, first.candidates.len());
+    assert_eq!(first.failed, 0);
+    assert!(!first.archive.is_empty());
+
+    let result = fixture.0.join("methods");
+    let ir_bytes = fs::read(result.join("test-cases.json")).unwrap();
+    assert_eq!(
+        ir_bytes,
+        fs::read(fixture.0.join("repeat/test-cases.json")).unwrap()
+    );
+    let ir: serde_json::Value = serde_json::from_slice(&ir_bytes).unwrap();
+    assert_eq!(ir["schema_version"], 3);
+    let methods: MethodSignatures = serde_json::from_value(ir["methods"].clone()).unwrap();
+    let structs: Structs = serde_json::from_value(ir["structs"].clone()).unwrap();
+    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(result.join("mir.json")).unwrap()).unwrap();
+    let trace = fs::read_to_string(result.join("traces.txt")).unwrap();
+    let mut entry_calls = std::collections::BTreeMap::<u64, Vec<&str>>::new();
+    for line in trace.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [test, function, block] = fields.as_slice() else {
+            continue;
+        };
+        let (function, block) = (
+            function.parse::<u64>().unwrap(),
+            block.parse::<usize>().unwrap(),
+        );
+        let body = analysis
+            .functions
+            .iter()
+            .find(|f| f.trace_id == function)
+            .unwrap();
+        assert!(
+            body.blocks
+                .iter()
+                .any(|original| original.id == block && !original.is_cleanup)
+        );
+        if block == body.entry {
+            entry_calls
+                .entry(test.parse().unwrap())
+                .or_default()
+                .push(&body.name);
+        }
+    }
+
+    let archive_source = result.join("crate/src/lib.rs");
+    let archived_rust = fs::read_to_string(&archive_source).unwrap();
+    let expected = [
+        "Point::new",
+        "Point::read",
+        "Point::update",
+        "Point::read",
+        "Point::finish",
+    ];
+    let mut first_rendered = String::new();
+    let mut first_program = None;
+    for (case, json) in first.candidates.iter().zip(ir["cases"].as_array().unwrap()) {
+        assert_eq!(case.call_sequence, expected);
+        assert_eq!(json["id"], case.id);
+        assert_eq!(entry_calls[&case.id], expected);
+        let program: TestCase = serde_json::from_value(json["program"].clone()).unwrap();
+        assert_eq!(program.schema_version, 3);
+        let rendered = program
+            .render_with_methods(&signatures, &structs, &methods)
+            .unwrap();
+        if first.archive.contains(case) {
+            assert!(archived_rust.contains(&rendered));
+        }
+        if first_program.is_none() {
+            first_rendered = rendered;
+            first_program = Some(program);
+        }
+    }
+    assert!(!archived_rust.contains("rusty_monitor"));
+    assert!(!result.join("crate/src/rusty_monitor.rs").exists());
+    assert!(!result.join("crate/src/branch_distance.rs").exists());
+    let verification = fs::read_to_string(result.join("verification.stdout")).unwrap();
+    for case in &first.archive {
+        assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", case.id)));
+    }
+    assert_eq!(
+        fs::read(fixture.0.join("input/src/lib.rs")).unwrap(),
+        source.as_bytes()
+    );
+    assert!(!fixture.0.join("input/target").exists());
+
+    // Both the IR and rustc reject a second owned call on the same receiver.
+    let mut invalid = first_program.unwrap();
+    invalid
+        .statements
+        .push(invalid.statements.last().unwrap().clone());
+    let error = invalid
+        .validate_with_methods(&signatures, &structs, &methods)
+        .unwrap_err();
+    assert!(error.contains("use after move"), "{error}");
+    let finish = first_rendered.lines().last().unwrap();
+    fs::write(
+        &archive_source,
+        format!("{source}\n#[test] fn duplicate_owned_receiver() {{\n{first_rendered}{finish}\n}}"),
+    )
+    .unwrap();
+    let rejected = std::process::Command::new("cargo")
+        .args(["check", "--offline", "--tests"])
+        .current_dir(result.join("crate"))
+        .env("RUSTUP_TOOLCHAIN", rusty_unit_engine::toolchain())
+        .env("CARGO_TARGET_DIR", fixture.0.join("method-move-check"))
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let diagnostics = String::from_utf8_lossy(&rejected.stderr);
+    assert!(diagnostics.contains("E0382"), "{diagnostics}");
+}
+
+#[test]
 fn real_search_is_reproducible_preserves_sources_and_rejects_panicking_tests() {
     let source = "pub fn classify(x:i32)->i32 { if x<0 {-1} else if x==0 {0} else {1} }\nfn may_panic(x:i32)->i32 { if x==0 {panic!(\"fixture panic\")} x }";
     let fixture = Fixture::new(source);

@@ -28,8 +28,11 @@ optional scalar result bindings. It rejects undefined/redefined values, wrong
 argument types/counts, unknown/invalid paths and unsupported result bindings
 before rendering Rust. IR v2 adds named struct construction and conservative
 non-Copy move tracking: fields are type-checked and consumed struct values cannot
-be reused. IR v1 remains valid for scalar programs. References, methods and
-generics are not represented yet. Unknown return types can
-only be discarded, never bound under a fabricated scalar type.
+be reused. IR v3 adds associated calls with explicit receiver IDs and a catalog
+distinguishing static, owned, shared and mutable calls. A shared or mutable
+receiver is borrowed only for the call; an owned receiver is consumed. IR v1
+and v2 programs still validate and render as before. General references and
+generics are not represented. Unknown free-function return types can only be
+discarded, never bound under a fabricated scalar type.
 
 This does not change the existing HIR/MIR contracts or experiment storage.

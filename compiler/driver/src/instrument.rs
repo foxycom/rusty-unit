@@ -50,12 +50,21 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     if name.starts_with("rusty_monitor::") || name.starts_with("rusty_tests::") {
         return original;
     }
-    let Node::Item(item) = tcx.hir_node_by_def_id(def) else {
-        return original;
+    let name = match tcx.hir_node_by_def_id(def) {
+        Node::Item(item) if matches!(item.kind, ItemKind::Fn { .. }) => {
+            if crate::hir::function(tcx, item).is_err() {
+                return original;
+            }
+            name
+        }
+        Node::ImplItem(item) => {
+            let Ok(method) = crate::associated::method(tcx, item) else {
+                return original;
+            };
+            method.path
+        }
+        _ => return original,
     };
-    if !matches!(item.kind, ItemKind::Fn { .. }) || crate::hir::function(tcx, item).is_err() {
-        return original;
-    }
     let block_helper = helper(tcx, "trace_block", &[tcx.types.u64, tcx.types.u64]);
     let branches = crate::branch::collect(tcx, original);
     let mut body = original.clone();

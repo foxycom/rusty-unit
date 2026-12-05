@@ -28,12 +28,24 @@ impl Options {
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
         let mut functions = Vec::new();
         let mut ids = BTreeSet::new();
-        for item_id in tcx.hir_crate_items(()).free_items() {
+        let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
-            let Ok(function) = crate::hir::function(tcx, item) else {
-                continue;
-            };
-            let body = tcx.optimized_mir(item.owner_id.def_id);
+            let function = crate::hir::function(tcx, item).ok()?;
+            Some((
+                item.owner_id.def_id,
+                function.name,
+                function.global_id,
+                function.src_file_path,
+            ))
+        });
+        let associated = crate::associated::collect(tcx, false)
+            .into_iter()
+            .map(|(id, method)| {
+                let global_id = method.path.replace("::", "__");
+                (id, method.path, global_id, method.src_file_path)
+            });
+        for (def_id, name, global_id, src_file_path) in free.chain(associated) {
+            let body = tcx.optimized_mir(def_id);
             let mut edges = Vec::new();
             let mut blocks = Vec::new();
             for (block, data) in body.basic_blocks.iter_enumerated() {
@@ -71,7 +83,7 @@ impl Options {
                 next.sort_unstable();
                 next.dedup();
             }
-            let trace_id = model::trace_id(&self.crate_name, &function.name);
+            let trace_id = model::trace_id(&self.crate_name, &name);
             if !ids.insert(trace_id) {
                 return Err("trace ID collision".into());
             }
@@ -98,10 +110,10 @@ impl Options {
                             .is_some_and(|comparison| comparison.negated),
                     })
                     .collect(),
-                name: function.name,
-                global_id: function.global_id,
+                name,
+                global_id,
                 trace_id,
-                src_file_path: function.src_file_path,
+                src_file_path,
                 entry: 0,
                 blocks,
                 edges,

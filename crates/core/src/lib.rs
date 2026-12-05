@@ -1,5 +1,6 @@
 //! Shared models and analysis logic without rustc_private or compiler libraries.
 
+pub mod associated;
 pub mod distance;
 pub mod feedback;
 pub mod graph;

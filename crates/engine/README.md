@@ -31,8 +31,9 @@ must be non-generic, crate-root declarations with public i32/bool fields in the
 library source file. Each is freshly constructed and passed once by value.
 Nested functions, other parameter types and statically detected nonterminating regions are skipped.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
-Methods, references, nested structs, general ownership-aware sequences, mutation and DynaMOSA remain future
-milestones, not hidden behind this random-search command.
+The engine also generates one bounded inherent-method sequence per eligible
+struct. General references, nested structs, arbitrary ownership-aware sequences,
+mutation and DynaMOSA remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
@@ -47,14 +48,17 @@ crate code and is not a security sandbox. Windows execution is not supported yet
 ## Run directory
 
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy.
+- `associated.json`: separate versioned catalog of supported inherent calls.
+  An older driver that does not write this file can still run the free-function baseline.
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
 - `test-cases.json`: versioned typed programs derived from those candidates
   and the analyzed signature catalog. The engine validates and renders this IR
   for both instrumented candidates and archived tests; raw source snippets are
-  not accepted as test statements. Container schema 2 also records the struct
-  catalog; individual scalar programs remain IR v1, struct programs use IR v2.
+  not accepted as test statements. The container records the struct catalog;
+  individual scalar programs remain IR v1, struct programs use IR v2, and
+  associated programs use IR v3 with a separate method signature catalog.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -78,8 +82,27 @@ The validator rejects incorrect/duplicate/missing fields, unknown struct types,
 and use after move (including passing the same struct twice in one call).
 All structs are conservatively non-Copy until trait facts are exported.
 
-`summary.json` is now schema 2: `Candidate.arguments` are flattened scalar seed
+`summary.json` schema 2 uses flattened scalar seed slots in `Candidate.arguments`:
 slots, in parameter order and then struct-field declaration order. Bool slots are
 0/1. Consult `test-cases.json` for the typed program and catalog rather than
 interpreting these slots as a function's flat Rust argument list. HIR and MIR
-formats are unchanged. Existing i32-only candidates retain their sampling order.
+formats are unchanged. Existing i32-only candidates retain their sampling order
+when no method sequences are available.
+
+## Inherent method milestone
+
+`make method-example` exercises `Point::new → read → update → read → finish`.
+The engine selects the first eligible path in sorted order for each role: a
+static initializer returning the owner, a zero-argument scalar reader taking
+`&self`, a unit-returning mutator taking `&mut self`, and optionally a
+zero-argument method consuming `self`. All selected bodies must have available
+MIR control-flow analysis. This policy selects by signature, not method name
+or inferred behavior. It has no persistent borrows or reference returns.
+
+Runs that generate an associated sequence use schema 3 for both `summary.json`
+and `test-cases.json`. Associated candidates record `call_sequence` in call
+order; their scalar seed slots also follow call order. The IR container records
+the typed `methods` catalog. Runs without method candidates retain the schema 2
+output. The same validated program is rendered for the instrumented run and
+the uninstrumented archive. Fixture assertions verify the method example's
+state change; the generator does not invent assertions.

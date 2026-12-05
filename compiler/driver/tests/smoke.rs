@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "smoke/associated.rs"]
+mod associated;
+
 const DRIVER: &str = env!("CARGO_BIN_EXE_rusty-unit-driver");
 const RUSTC: &str = env!("RUSTY_UNIT_RUSTC");
 const FLAGS: &str =
@@ -62,6 +65,7 @@ impl ScratchCrate {
             .env("RUSTFLAGS", FLAGS)
             .env_remove("RU_HIR_OUTPUT")
             .env_remove("RU_HIR_REPORT")
+            .env_remove("RU_ASSOCIATED_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
@@ -95,6 +99,7 @@ fn driver() -> Command {
     command
         .env_remove("RU_HIR_OUTPUT")
         .env_remove("RU_HIR_REPORT")
+        .env_remove("RU_ASSOCIATED_OUTPUT")
         .env_remove("RU_MIR_OUTPUT")
         .env_remove("RU_INSTRUMENT")
         .env_remove("RU_CRATE_NAME")

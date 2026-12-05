@@ -21,9 +21,10 @@ Target architecture:
   execution, archives and result management. Keep compiler execution in a separate
   process and retain versioned interchange data for reproducibility/debugging.
 
-The engine now has a restricted batch random-search baseline for crate-root free
-functions with i32 or supported public struct parameters. It is not a DynaMOSA implementation or a complete
-replacement for the old generator's typed test-case model.
+The engine has a restricted batch random-search baseline for crate-root free
+functions with i32 or supported public struct parameters and bounded inherent
+method sequences. It is not a DynaMOSA implementation or a complete replacement
+for the old generator's typed test-case model.
 
 ## Compiler pipeline
 
@@ -46,7 +47,7 @@ replacement for the old generator's typed test-case model.
 - [x] Seeded, sample-budget-limited batch random search with a coverage archive and saved tests.
 - [x] Typed test-case IR v1: scalar literals, value IDs, signatures, calls, result binding, validation and engine lowering.
 - [x] Named struct construction and one-time by-value use in the typed IR and engine (public root structs, i32/bool fields).
-- [ ] Associated functions and methods with explicit receiver metadata.
+- [x] Associated functions and methods with explicit receiver metadata for the supported subset.
 - [ ] Shared/mutable references, moves, scopes and ownership-aware generation.
 - [ ] Generic instantiation and trait-bound handling.
 - [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
@@ -55,13 +56,15 @@ replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: public named struct construction and one-time by-value
-consumption, with 37 tests passing at that checkpoint. The primitive demo still
+Last completed milestone: export, validation and real execution of bounded
+inherent method sequences (2a–2c). Resume with milestone 3, starting with
+explicit shared-reference provenance rather than generalizing all lifetimes
+and ownership rules at once. The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Implementation is paused after documenting this
-plan; resume with milestone 2a, not by starting all later milestones together.
+test count for future milestones. The method demo is available via
+`make method-example`.
 
 For every implementation slice:
 
@@ -91,12 +94,17 @@ Validate field names/types and reject use after consuming a non-Copy value.
 Keep the current primitive search and serialization regression tests passing.
 Verified by field/move validation and a real instrumented search. Try `make struct-example`.
 
-### 2. Associated functions and methods — next implementation step
+### 2. Associated functions and methods — implemented bounded milestone
 
 Export inherent impl items from HIR and distinguish static calls, by-value self,
 `&self`, and `&mut self`. Acceptance: construct via `Point::new`, invoke a read
 method and then a mutation method in one compiled/executed test. Trait methods,
 generic impls and cross-module/private access remain separate scope extensions.
+The opt-in catalog preserves the legacy HIR output, and IR v3 represents
+receiver access explicitly while continuing to read v1/v2. The engine executes
+and archives the same generated constructor/read/update/read/finish sequence;
+tests verify original block identities, ordered method entry, fixture-observed
+mutation and rerun the archive without instrumentation.
 
 #### 2a. Export and inspect inherent-call metadata
 
@@ -217,25 +225,26 @@ references, not an alternate supported application.
 
 - `crates/core/tests/test_case.rs` and `struct_case.rs`: typed program validation,
   field checking, Copy scalars and conservative struct moves.
+- `crates/core/tests/associated_case.rs`: static, shared, mutable and owned
+  receiver checking, Rust rendering and invalid method calls.
 - `crates/engine/tests/search.rs`: real Cargo execution, original-source integrity,
   seeded reproducibility, failed-test exclusion, process-group timeout, IR output,
   archive verification and compiler rejection of non-Copy reuse.
 - `compiler/driver/tests/smoke.rs`: compiler argument/sysroot handling, original
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
-  Add focused associated-call fixtures rather than obscuring these existing cases
-  inside an ever-growing monolithic test. Extract shared test helpers only when
-  doing so preserves existing coverage and makes the new cases clearer.
+  The focused associated-call fixture and checks are in a separate smoke module.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
-  Re-run the primitive and struct CLI examples when generation/execution changes;
-  add a method example at 2c. Never equate a pure serialization snapshot with a
+  Re-run the primitive, struct and method CLI examples when generation/execution
+  changes. Never equate a pure serialization snapshot with a
   successful generated-code compilation and instrumented execution.
 
 ### Parallel work / limits
 
 Integer match-arm distances and richer CFG fitness remain independent compiler
 tasks. Automatic assertion/oracle inference is not part of the current milestones.
-The engine constructs supported structs and then makes a single SUT call;
-it does not yet synthesize arbitrary method/borrow chains. IR support for scalar
+The engine constructs supported structs for single SUT calls and can generate a
+bounded inherent method sequence. It does not synthesize arbitrary method/borrow
+chains. IR support for scalar
 result chains remains a foundation rather than a general search policy. The derived
 `test-cases.json` is versioned separately from existing HIR/MIR/summary formats.
 

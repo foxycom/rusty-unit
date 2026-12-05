@@ -1,11 +1,14 @@
 //! Initial native random-search pipeline. No Java, database or rustc_private.
 
+mod methods;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
 use rusty_unit_core::test_case::{
     Field, Output, Signature, Signatures, StructDefinition, Structs, TestCase, ValueType,
 };
@@ -30,6 +33,18 @@ pub struct Candidate {
     pub function: String,
     pub arguments: Vec<i32>,
     pub source: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub call_sequence: Vec<String>,
+}
+
+impl Candidate {
+    fn expected_calls(&self) -> &[String] {
+        if self.call_sequence.is_empty() {
+            std::slice::from_ref(&self.function)
+        } else {
+            &self.call_sequence
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -51,6 +66,17 @@ struct Callable {
     name: String,
     source: PathBuf,
     layout: Vec<ValueType>,
+    method_chain: Vec<String>,
+}
+
+impl Callable {
+    fn expected_calls(&self) -> &[String] {
+        if self.method_chain.is_empty() {
+            std::slice::from_ref(&self.name)
+        } else {
+            &self.method_chain
+        }
+    }
 }
 
 /// SplitMix64 with a fixed algorithm; seed zero is valid.
@@ -198,6 +224,7 @@ pub fn search(config: Config) -> Result<Summary> {
         return Err("library source must be inside the crate copy".into());
     }
     let hir_path = output.join("hir.json");
+    let methods_path = output.join("associated.json");
     let mir_path = output.join("mir.json");
     runner.run(
         "analysis",
@@ -205,6 +232,7 @@ pub fn search(config: Config) -> Result<Summary> {
         &[
             ("RU_CRATE_NAME", crate_name.clone()),
             ("RU_HIR_OUTPUT", hir_path.display().to_string()),
+            ("RU_ASSOCIATED_OUTPUT", methods_path.display().to_string()),
             ("RU_MIR_OUTPUT", mir_path.display().to_string()),
         ],
     )?;
@@ -213,6 +241,7 @@ pub fn search(config: Config) -> Result<Summary> {
     if mir.schema_version != 1 || mir.name != crate_name {
         return Err("incompatible MIR analysis".into());
     }
+    let bodies: BTreeMap<_, _> = mir.functions.iter().map(|f| (f.name.as_str(), f)).collect();
     let mut functions = Vec::new();
     let mut signatures = Signatures::new();
     let mut skipped = Vec::new();
@@ -268,7 +297,7 @@ pub fn search(config: Config) -> Result<Summary> {
         let params = function["params"]
             .as_array()
             .ok_or("invalid function parameters")?;
-        let Some(body) = mir.functions.iter().find(|f| f.name == name) else {
+        let Some(body) = bodies.get(name) else {
             continue;
         };
         let parameters = params
@@ -318,6 +347,7 @@ pub fn search(config: Config) -> Result<Summary> {
             name: name.into(),
             source,
             layout,
+            method_chain: Vec::new(),
         });
         let output = match &function["return_type"] {
             Value::Null => Output::Unit,
@@ -327,8 +357,52 @@ pub fn search(config: Config) -> Result<Summary> {
         };
         signatures.insert(name.into(), Signature { parameters, output });
     }
+    let mut methods = MethodSignatures::new();
+    if methods_path
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        let catalog: Catalog = read_json(&methods_path)?;
+        if catalog.schema_version != SCHEMA_VERSION || catalog.name != crate_name {
+            return Err("incompatible associated-call catalog".into());
+        }
+        for method in catalog.methods {
+            let source = Path::new(&method.src_file_path).canonicalize().ok();
+            if !method.is_public
+                || !structs.contains_key(&method.call.owner)
+                || source.as_ref() != Some(&library_source)
+                || !bodies
+                    .get(method.path.as_str())
+                    .is_some_and(|body| body.control_dependence.status == "complete")
+            {
+                skipped.push(format!(
+                    "method {}: unsupported owner, visibility, source or MIR",
+                    method.path
+                ));
+                continue;
+            }
+            if methods.insert(method.path, method.call).is_some() {
+                return Err("duplicate path in associated-call catalog".into());
+            }
+        }
+    }
+    for owner in structs.keys() {
+        let Some(chain) = methods::plan(owner, &methods) else {
+            continue;
+        };
+        let layout = chain
+            .iter()
+            .flat_map(|call| methods[call].signature.parameters.clone())
+            .collect();
+        functions.push(Callable {
+            name: chain[0].clone(),
+            source: library_source.clone(),
+            layout,
+            method_chain: chain,
+        });
+    }
     if functions.is_empty() {
-        return Err("no supported free functions with constructible parameters".into());
+        return Err("no supported free functions or inherent method sequences".into());
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
     let mut originals = BTreeMap::new();
@@ -366,6 +440,7 @@ pub fn search(config: Config) -> Result<Summary> {
             Candidate {
                 id: index as u64 + 1,
                 function: f.name.clone(),
+                call_sequence: f.method_chain.clone(),
                 arguments: f
                     .layout
                     .iter()
@@ -386,20 +461,32 @@ pub fn search(config: Config) -> Result<Summary> {
             }
         })
         .collect();
-    let programs = candidates
-        .iter()
-        .map(|case| {
-            let program =
-                TestCase::from_inputs(&case.function, &case.arguments, &signatures, &structs)?;
-            Ok(json!({"id": case.id, "program": program}))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let uses_methods = candidates.iter().any(|case| !case.call_sequence.is_empty());
+    let schema_version = if uses_methods { 3 } else { 2 };
+    let mut programs = Vec::with_capacity(candidates.len());
+    let mut rendered = BTreeMap::new();
+    for case in &candidates {
+        let program = if case.call_sequence.is_empty() {
+            TestCase::from_inputs(&case.function, &case.arguments, &signatures, &structs)?
+        } else {
+            methods::program(&case.call_sequence, &case.arguments, &methods)?
+        };
+        rendered.insert(
+            case.id,
+            program.render_with_methods(&signatures, &structs, &methods)?,
+        );
+        programs.push(json!({"id": case.id, "program": program}));
+    }
+    let mut ir = json!({
+        "schema_version": schema_version, "signatures": &signatures, "structs": &structs,
+        "cases": programs
+    });
+    if uses_methods {
+        ir["methods"] = json!(methods);
+    }
     fs::write(
         output.join("test-cases.json"),
-        serde_json::to_vec_pretty(&json!({
-            "schema_version": 2, "signatures": &signatures, "structs": &structs, "cases": programs
-        }))
-        .map_err(|e| e.to_string())?,
+        serde_json::to_vec_pretty(&ir).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     write_tests(
@@ -407,8 +494,7 @@ pub fn search(config: Config) -> Result<Summary> {
         &library_source,
         &work,
         &candidates,
-        &signatures,
-        &structs,
+        &rendered,
         true,
     )?;
     let trace = output.join("traces.txt");
@@ -452,7 +538,11 @@ pub fn search(config: Config) -> Result<Summary> {
     }
     let traces = fs::read_to_string(&trace).map_err(|e| format!("trace feedback missing: {e}"))?;
     let feedback = parse_trace(&traces)?;
-    let selected: BTreeSet<_> = functions.iter().map(|f| f.name.as_str()).collect();
+    let selected: BTreeSet<_> = functions
+        .iter()
+        .flat_map(Callable::expected_calls)
+        .map(String::as_str)
+        .collect();
     let objectives: BTreeSet<_> = mir
         .functions
         .iter()
@@ -480,17 +570,18 @@ pub fn search(config: Config) -> Result<Summary> {
                 }
             }
         }
-        let body = mir
-            .functions
-            .iter()
-            .find(|f| f.name == candidate.function)
-            .unwrap();
-        if !test
-            .visited
-            .get(&body.trace_id)
-            .is_some_and(|v| v.contains(&body.entry))
-        {
-            return Err("test did not enter its expected instrumented function".into());
+        for name in candidate.expected_calls() {
+            let body = bodies[name.as_str()];
+            if !test
+                .visited
+                .get(&body.trace_id)
+                .is_some_and(|v| v.contains(&body.entry))
+            {
+                return Err(format!(
+                    "test {} did not enter instrumented function {name}",
+                    candidate.id
+                ));
+            }
         }
         let visited: BTreeSet<_> = test
             .visited
@@ -508,8 +599,7 @@ pub fn search(config: Config) -> Result<Summary> {
         &library_source,
         &work,
         &archive,
-        &signatures,
-        &structs,
+        &rendered,
         false,
     )?;
     // These files were exclusively created by this run after collision checks.
@@ -522,7 +612,7 @@ pub fn search(config: Config) -> Result<Summary> {
     )?;
     let passed = results.values().filter(|ok| **ok).count();
     let summary = Summary {
-        schema_version: 2,
+        schema_version,
         algorithm: "random-search",
         seed: config.seed,
         toolchain: toolchain().into(),
@@ -561,8 +651,7 @@ fn write_tests(
     library: &Path,
     root: &Path,
     cases: &[Candidate],
-    signatures: &Signatures,
-    structs: &Structs,
+    rendered: &BTreeMap<u64, String>,
     instrumented: bool,
 ) -> Result<()> {
     for (file, original) in originals {
@@ -581,9 +670,7 @@ fn write_tests(
                 if instrumented {
                     text.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
                 }
-                let program =
-                    TestCase::from_inputs(&case.function, &case.arguments, signatures, structs)?;
-                text.push_str(&program.render_with_structs(signatures, structs)?);
+                text.push_str(&rendered[&case.id]);
                 text.push_str("}\n");
             }
             text.push_str("}\n");
@@ -696,6 +783,7 @@ impl Runner {
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RU_HIR_OUTPUT")
             .env_remove("RU_HIR_REPORT")
+            .env_remove("RU_ASSOCIATED_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")

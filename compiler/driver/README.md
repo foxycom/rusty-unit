@@ -125,8 +125,8 @@ The supported subset is deliberately small:
   resolved through rustc's type queries and normalization.
 
 Unsupported function signatures and struct declarations are reported on stderr
-and skipped. Associated items, enums, traits, generics, tuple/unit struct
-constructors, raw pointers, arrays, slices, external structs, and async/unsafe
+and skipped. The legacy HIR output excludes associated items, enums, traits,
+generics, tuple/unit struct constructors, raw pointers, arrays, slices, external structs, and async/unsafe
 functions are not exported in this milestone. This is not yet a full replacement
 for the legacy analyzer.
 
@@ -136,11 +136,30 @@ primitive wire names match the original Java deserializers. Local item paths are
 crate-relative (e.g. `nested::echo`), and source paths are absolute. Golden-file
 tests check this contract; the Java runtime integration has not yet been rerun.
 
+### Inherent-call catalog
+
+Set `RU_ASSOCIATED_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the
+target crate. The catalog can be generated with or without the legacy HIR
+outputs; their formats do not change. As with those outputs, dependencies and
+test harnesses are not exported.
+
+The separate catalog uses `schema_version: 1` and records the crate name and
+methods sorted by crate-relative path (e.g. `Point::update`). Each entry
+includes the owner, source file, visibility, receiver mode (`static`, `owned`,
+`shared`, or `mutable`), and typed signature excluding the receiver.
+Public, non-generic crate-root named structs with public i32/bool fields and
+their inherent impls in the same file are supported. Calls must be public, safe
+and synchronous, with i32/bool arguments and unit, scalar, or owned `Self` returns.
+Unsupported methods, including trait impls, other receiver types and reference
+returns, are skipped with a diagnostic.
+
 ## Read-only MIR and control dependence
 
 Set `RU_MIR_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the target crate.
-It can be combined with the two HIR outputs. The exporter reads `optimized_mir`
-for the supported free functions without overriding any compiler query.
+It can be combined with the HIR outputs and the inherent-call catalog. The
+exporter reads `optimized_mir` for supported free functions and inherent methods
+without overriding any compiler query. Methods add function entries to the
+existing MIR schema; they use the same crate-relative paths as the catalog.
 
 The versioned MIR format records the compiler version, functions and trace IDs,
 entry blocks, basic-block statements, terminator kinds/debug text, source locations,
@@ -188,8 +207,8 @@ Instrumentation is off by default. To try it on an appropriate scratch crate:
   instrumentation is rejected to avoid labeling modified MIR as the original.
 
 The provider wraps the compiler's original optimized-MIR provider and inserts a
-monitor call before each normal basic block of supported free functions. Cleanup
-blocks, `rusty_monitor`, and the conventional generated-test module `rusty_tests`
+monitor call before each normal basic block of supported free functions and
+inherent methods. Cleanup blocks, `rusty_monitor`, and the generated-test module `rusty_tests`
 are excluded. Instrumented builds disable rustc's incremental query cache.
 The supplied runtime writes synchronized block lines of `test_id function_id block_id`;
 trace IDs are derived from crate and function names, not rustc definition indices.
@@ -204,9 +223,10 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Extend branch-distance feedback and the supported HIR subset as needed, then
-adapt the MIR interchange data and reattach the Java search algorithms. The current
-smoke generator is test scaffolding, not a replacement for the research algorithms.
+Extend the supported type/ownership model and add integer match-arm distances in
+separate milestones. The native engine uses block coverage and still needs typed
+search operators and DynaMOSA. The Java implementation remains a source reference
+only; see the [roadmap](../../ROADMAP.md).
 
 ## First branch-distance and fitness milestone
 

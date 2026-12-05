@@ -1,7 +1,9 @@
-//! Typed scalar/owned-struct test-case IR. No source snippets are accepted.
+//! Typed test-case IR. No source snippets are accepted.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+use crate::associated::{MethodSignatures, ReceiverMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ValueId(pub u32);
@@ -81,6 +83,12 @@ pub enum Statement {
     },
     Call {
         function: String,
+        arguments: Vec<ValueId>,
+        result: Option<ValueId>,
+    },
+    AssociatedCall {
+        function: String,
+        receiver: Option<ValueId>,
         arguments: Vec<ValueId>,
         result: Option<ValueId>,
     },
@@ -201,7 +209,16 @@ impl TestCase {
         signatures: &Signatures,
         structs: &Structs,
     ) -> Result<(), String> {
-        if self.schema_version != 1 && self.schema_version != 2 {
+        self.validate_with_methods(signatures, structs, &MethodSignatures::new())
+    }
+
+    pub fn validate_with_methods(
+        &self,
+        signatures: &Signatures,
+        structs: &Structs,
+        methods: &MethodSignatures,
+    ) -> Result<(), String> {
+        if !matches!(self.schema_version, 1..=3) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -217,9 +234,9 @@ impl TestCase {
                     name,
                     fields,
                 } => {
-                    if self.schema_version != 2 || !valid_path(name) {
+                    if self.schema_version < 2 || !valid_path(name) {
                         return Err(format!(
-                            "statement {index}: struct construction requires IR v2 and a valid type path"
+                            "statement {index}: struct construction requires IR v2 or newer and a valid type path"
                         ));
                     }
                     let definition = structs
@@ -265,28 +282,55 @@ impl TestCase {
                     let signature = signatures
                         .get(function)
                         .ok_or_else(|| format!("statement {index}: unknown function {function}"))?;
-                    if arguments.len() != signature.parameters.len() {
-                        return Err(format!("statement {index}: wrong argument count"));
+                    for (argument, expected) in checked_arguments(signature, arguments, index)? {
+                        use_value(&values, &mut moved, argument, expected, structs, index)?;
                     }
-                    for (argument, expected) in arguments.iter().zip(&signature.parameters) {
-                        use_value(&values, &mut moved, *argument, expected, structs, index)?;
+                    self.call_result(signature, *result, structs, index)?
+                }
+                Statement::AssociatedCall {
+                    function,
+                    receiver,
+                    arguments,
+                    result,
+                } => {
+                    if self.schema_version != 3 || !valid_path(function) {
+                        return Err(format!(
+                            "statement {index}: associated calls require IR v3 and a valid callable path"
+                        ));
                     }
-                    match (result, &signature.output) {
-                        (None, _) => None,
-                        (Some(id), Output::Value(ty)) => {
-                            if let ValueType::Struct(name) = ty {
-                                if self.schema_version != 2 || !structs.contains_key(name) {
-                                    return Err(format!(
-                                        "statement {index}: unknown or unsupported result struct"
-                                    ));
-                                }
+                    let method = methods.get(function).ok_or_else(|| {
+                        format!("statement {index}: unknown associated function {function}")
+                    })?;
+                    if function.rsplit_once("::").map(|(owner, _)| owner)
+                        != Some(method.owner.as_str())
+                        || !structs.contains_key(&method.owner)
+                    {
+                        return Err(format!("statement {index}: invalid callable owner"));
+                    }
+                    let owner = ValueType::Struct(method.owner.clone());
+                    match (method.receiver, receiver) {
+                        (ReceiverMode::Static, None) => {}
+                        (ReceiverMode::Static, Some(_)) | (_, None) => {
+                            return Err(format!("statement {index}: invalid receiver presence"));
+                        }
+                        (ReceiverMode::Owned, Some(id)) => {
+                            use_value(&values, &mut moved, *id, &owner, structs, index)?;
+                        }
+                        (_, Some(id)) => {
+                            check_value(&values, &moved, *id, &owner, index)?;
+                            if arguments.contains(id) {
+                                return Err(format!(
+                                    "statement {index}: borrowed receiver cannot also be passed by value"
+                                ));
                             }
-                            Some((*id, ty.clone()))
-                        }
-                        (Some(_), _) => {
-                            return Err(format!("statement {index}: return value cannot be bound"));
                         }
                     }
+                    for (argument, expected) in
+                        checked_arguments(&method.signature, arguments, index)?
+                    {
+                        use_value(&values, &mut moved, argument, expected, structs, index)?;
+                    }
+                    self.call_result(&method.signature, *result, structs, index)?
                 }
             };
             if let Some((id, ty)) = define {
@@ -296,6 +340,27 @@ impl TestCase {
             }
         }
         Ok(())
+    }
+
+    fn call_result(
+        &self,
+        signature: &Signature,
+        result: Option<ValueId>,
+        structs: &Structs,
+        index: usize,
+    ) -> Result<Option<(ValueId, ValueType)>, String> {
+        let Some(id) = result else { return Ok(None) };
+        let Output::Value(ty) = &signature.output else {
+            return Err(format!("statement {index}: return value cannot be bound"));
+        };
+        if let ValueType::Struct(name) = ty {
+            if self.schema_version < 2 || !structs.contains_key(name) {
+                return Err(format!(
+                    "statement {index}: unknown or unsupported result struct"
+                ));
+            }
+        }
+        Ok(Some((id, ty.clone())))
     }
 
     /// Rendering is only possible after validating against analyzed signatures.
@@ -308,7 +373,30 @@ impl TestCase {
         signatures: &Signatures,
         structs: &Structs,
     ) -> Result<String, String> {
-        self.validate_with_structs(signatures, structs)?;
+        self.render_with_methods(signatures, structs, &MethodSignatures::new())
+    }
+
+    pub fn render_with_methods(
+        &self,
+        signatures: &Signatures,
+        structs: &Structs,
+        methods: &MethodSignatures,
+    ) -> Result<String, String> {
+        self.validate_with_methods(signatures, structs, methods)?;
+        let mutable: BTreeSet<_> = self
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::AssociatedCall {
+                    function, receiver, ..
+                } if methods[function].receiver == ReceiverMode::Mutable => *receiver,
+                _ => None,
+            })
+            .collect();
+        let binding = |id: ValueId| {
+            let qualifier = if mutable.contains(&id) { "mut " } else { "" };
+            format!("{qualifier}value_{}", id.0)
+        };
         let mut text = String::new();
         for statement in &self.statements {
             match statement {
@@ -323,15 +411,29 @@ impl TestCase {
                     function,
                     arguments,
                     result,
+                }
+                | Statement::AssociatedCall {
+                    function,
+                    arguments,
+                    result,
+                    ..
                 } => {
-                    let destination = result
-                        .map(|id| format!("value_{}", id.0))
-                        .unwrap_or_else(|| "_".into());
-                    let arguments = arguments
-                        .iter()
-                        .map(|id| format!("value_{}", id.0))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let destination = result.map(binding).unwrap_or_else(|| "_".into());
+                    let mut args = Vec::new();
+                    if let Statement::AssociatedCall {
+                        receiver: Some(id), ..
+                    } = statement
+                    {
+                        let prefix = match methods[function].receiver {
+                            ReceiverMode::Owned => "",
+                            ReceiverMode::Shared => "&",
+                            ReceiverMode::Mutable => "&mut ",
+                            ReceiverMode::Static => unreachable!("validated receiver"),
+                        };
+                        args.push(format!("{prefix}value_{}", id.0));
+                    }
+                    args.extend(arguments.iter().map(|id| format!("value_{}", id.0)));
+                    let arguments = args.join(", ");
                     text.push_str(&format!(
                         "let {destination} = crate::{function}({arguments});\n"
                     ));
@@ -347,8 +449,8 @@ impl TestCase {
                         .collect::<Vec<_>>()
                         .join(", ");
                     text.push_str(&format!(
-                        "let value_{} = crate::{name} {{ {fields} }};\n",
-                        result.0
+                        "let {} = crate::{name} {{ {fields} }};\n",
+                        binding(*result)
                     ));
                 }
             }
@@ -357,12 +459,41 @@ impl TestCase {
     }
 }
 
+fn checked_arguments<'a>(
+    signature: &'a Signature,
+    arguments: &'a [ValueId],
+    index: usize,
+) -> Result<impl Iterator<Item = (ValueId, &'a ValueType)>, String> {
+    if arguments.len() != signature.parameters.len() {
+        return Err(format!("statement {index}: wrong argument count"));
+    }
+    Ok(arguments.iter().copied().zip(&signature.parameters))
+}
+
 fn use_value(
     values: &BTreeMap<ValueId, ValueType>,
     moved: &mut BTreeSet<ValueId>,
     id: ValueId,
     expected: &ValueType,
     structs: &Structs,
+    index: usize,
+) -> Result<(), String> {
+    check_value(values, moved, id, expected, index)?;
+    if let ValueType::Struct(name) = expected {
+        if !structs.contains_key(name) {
+            return Err(format!("statement {index}: unknown struct type"));
+        }
+        // No Copy trait facts are exported yet: all structs are conservatively moved.
+        moved.insert(id);
+    }
+    Ok(())
+}
+
+fn check_value(
+    values: &BTreeMap<ValueId, ValueType>,
+    moved: &BTreeSet<ValueId>,
+    id: ValueId,
+    expected: &ValueType,
     index: usize,
 ) -> Result<(), String> {
     let actual = values
@@ -376,13 +507,6 @@ fn use_value(
     }
     if actual != expected {
         return Err(format!("statement {index}: argument type mismatch"));
-    }
-    if let ValueType::Struct(name) = actual {
-        if !structs.contains_key(name) {
-            return Err(format!("statement {index}: unknown struct type"));
-        }
-        // No Copy trait facts are exported yet: all structs are conservatively moved.
-        moved.insert(id);
     }
     Ok(())
 }

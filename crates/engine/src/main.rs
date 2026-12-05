@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] {
         println!(
-            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N]\n\nScope: dependency-free libraries; root functions with i32 or constructible public struct parameters. Struct fields: i32/bool.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
+            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N]\n\nScope: dependency-free libraries; root functions with i32 or constructible public struct parameters, plus bounded inherent method sequences. Struct fields: i32/bool.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
         return ExitCode::SUCCESS;
     }

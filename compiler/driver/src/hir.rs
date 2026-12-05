@@ -12,6 +12,7 @@ use crate::model::{Analysis, Callable, Function, Param, Primitive, Struct, Struc
 pub struct Options {
     pub output: Option<PathBuf>,
     pub report: Option<PathBuf>,
+    pub methods: Option<PathBuf>,
     pub crate_name: String,
 }
 
@@ -19,18 +20,26 @@ impl Options {
     pub fn from_env() -> Result<Option<Self>, String> {
         let output = crate::output::optional_path("RU_HIR_OUTPUT")?;
         let report = crate::output::optional_path("RU_HIR_REPORT")?;
-        if output.is_none() && report.is_none() {
+        let methods = crate::output::optional_path("RU_ASSOCIATED_OUTPUT")?;
+        if output.is_none() && report.is_none() && methods.is_none() {
             return Ok(None);
         }
         let crate_name = crate::output::crate_name()?;
         Ok(Some(Self {
             output,
             report,
+            methods,
             crate_name,
         }))
     }
 
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
+        if let Some(path) = &self.methods {
+            crate::associated::write(tcx, path)?;
+        }
+        if self.output.is_none() && self.report.is_none() {
+            return Ok(());
+        }
         let analysis = analyze(tcx);
         if let Some(path) = &self.output {
             let bytes = serde_json::to_vec_pretty(&analysis).map_err(|error| error.to_string())?;
