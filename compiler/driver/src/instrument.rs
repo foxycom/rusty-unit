@@ -1,12 +1,13 @@
 //! Opt-in block coverage and conservative i32/boolean branch instrumentation.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rustc_hir::{ItemKind, Node};
 use rustc_interface::interface::Config;
 use rustc_middle::mir::{
-    self, BasicBlockData, CallSource, ConstOperand, LocalDecl, Operand, Place, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind, UnwindAction, WithRetag,
+    self, BasicBlock, BasicBlockData, CallSource, CastKind, ConstOperand, Local, LocalDecl,
+    Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind, UnwindAction,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::Spanned;
@@ -62,6 +63,28 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     let destination = body.local_decls.push(LocalDecl::new(tcx.types.unit, span));
     let function_id =
         rusty_unit_core::mir_model::trace_id(tcx.crate_name(LOCAL_CRATE).as_str(), &name);
+    // A comparison defined in one block but switched on in another needs its
+    // operand snapshots captured in the comparison's own block, before later
+    // mutation or StorageDead. The switch block then reads those locals.
+    let mut snapshots: HashMap<
+        BasicBlock,
+        Vec<(usize, Local, Local, Operand<'tcx>, Operand<'tcx>)>,
+    > = HashMap::new();
+    for branch in &branches {
+        if let Some(comparison) = &branch.comparison {
+            if comparison.block != branch.block {
+                let left = body.local_decls.push(LocalDecl::new(tcx.types.i128, span));
+                let right = body.local_decls.push(LocalDecl::new(tcx.types.i128, span));
+                snapshots.entry(comparison.block).or_default().push((
+                    comparison.statement,
+                    left,
+                    right,
+                    comparison.left.clone(),
+                    comparison.right.clone(),
+                ));
+            }
+        }
+    }
     let original_blocks: Vec<_> = body.basic_blocks.indices().collect();
     for block in original_blocks {
         // The first milestone measures normal-flow blocks, not unwinding cleanup.
@@ -70,6 +93,30 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
         }
         let mut data = body.basic_blocks[block].clone();
         let source_info = data.terminator.source_info;
+        // Capture operands for comparisons defined here but switched on later.
+        // Insert from the last position backwards so earlier statement indices
+        // stay valid while the same block hosts several snapshots.
+        if let Some(pending) = snapshots.get(&block) {
+            let mut pending = pending.clone();
+            pending.sort_by(|left, right| right.0.cmp(&left.0));
+            for (statement, left, right, left_operand, right_operand) in pending {
+                for (offset, (target, operand)) in [(left, left_operand), (right, right_operand)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    data.statements.insert(
+                        statement + offset + 1,
+                        Statement::new(
+                            source_info,
+                            StatementKind::Assign(Box::new((
+                                Place::from(target),
+                                Rvalue::Cast(CastKind::IntToInt, operand.to_copy(), tcx.types.i128),
+                            ))),
+                        ),
+                    );
+                }
+            }
+        }
         if let Some(branch) = branches.iter().find(|branch| branch.block == block) {
             let TerminatorKind::SwitchInt { discr, .. } = &data.terminator.kind else {
                 unreachable!();
@@ -83,27 +130,41 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
             ];
             let branch_helper;
             if let Some(comparison) = &branch.comparison {
-                let left = body.local_decls.push(LocalDecl::new(tcx.types.i32, span));
-                let right = body.local_decls.push(LocalDecl::new(tcx.types.i32, span));
                 // Snapshot *before* evaluating the comparison, while operands
                 // are still live. The later switch may occur after mutation or
-                // StorageDead of an original operand.
-                for (offset, (destination, operand)) in
-                    [(left, &comparison.left), (right, &comparison.right)]
-                        .into_iter()
-                        .enumerate()
-                {
-                    data.statements.insert(
-                        comparison.statement + offset,
-                        Statement::new(
-                            source_info,
-                            StatementKind::Assign(Box::new((
-                                Place::from(destination),
-                                Rvalue::Use(operand.to_copy(), WithRetag::No),
-                            ))),
-                        ),
-                    );
-                }
+                // StorageDead of an original operand. A cross-block comparison
+                // was already snapshotted in its own block above.
+                let (left, right) = if comparison.block == block {
+                    let left = body.local_decls.push(LocalDecl::new(tcx.types.i128, span));
+                    let right = body.local_decls.push(LocalDecl::new(tcx.types.i128, span));
+                    for (offset, (destination, operand)) in
+                        [(left, &comparison.left), (right, &comparison.right)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        data.statements.insert(
+                            comparison.statement + offset,
+                            Statement::new(
+                                source_info,
+                                StatementKind::Assign(Box::new((
+                                    Place::from(destination),
+                                    Rvalue::Cast(
+                                        CastKind::IntToInt,
+                                        operand.to_copy(),
+                                        tcx.types.i128,
+                                    ),
+                                ))),
+                            ),
+                        );
+                    }
+                    (left, right)
+                } else {
+                    snapshots[&comparison.block]
+                        .iter()
+                        .find(|(statement, _, _, _, _)| *statement == comparison.statement)
+                        .map(|(_, left, right, _, _)| (*left, *right))
+                        .expect("cross-block snapshot was planned for every switch")
+                };
                 args.extend([
                     Operand::Copy(Place::from(left)),
                     Operand::Copy(Place::from(right)),
@@ -117,14 +178,14 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
                 ]);
                 branch_helper = helper(
                     tcx,
-                    "trace_branch_i32",
+                    "trace_branch_int",
                     &[
                         tcx.types.u64,
                         tcx.types.u64,
                         tcx.types.u64,
                         tcx.types.u64,
-                        tcx.types.i32,
-                        tcx.types.i32,
+                        tcx.types.i128,
+                        tcx.types.i128,
                         tcx.types.u64,
                         tcx.types.bool,
                         tcx.types.bool,

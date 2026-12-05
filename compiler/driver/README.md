@@ -3,7 +3,7 @@
 This embeds `rustc_driver` from `nightly-2026-12-04`. By default it passes compilation
 through unchanged. It has opt-in HIR and MIR analysis, a readable HIR report, and
 experimental normal-flow block instrumentation for a small subset of Rust.
-The execution-feedback smoke test uses a tiny test-only generator. Initial i32
+The execution-feedback smoke test uses a tiny test-only generator. Initial integer
 comparison distances and branch-goal fitness are available; the original Java
 search loop remains as a reference under `legacy/java`. The native Rust engine
 now provides an initial limited random-search baseline.
@@ -218,16 +218,21 @@ Its normalized fitness strictly decreases to zero as inputs approach and reach
 the target. This checks execution feedback, not a full search algorithm.
 
 Supported numeric predicates are `==`, `!=`, `<`, `<=`, `>`, and `>=` on plain
-`i32` locals/constants feeding a boolean switch in the same MIR block. Copies
-and boolean negation are followed within that block. Operand values are captured
-at the comparison, before later mutation or `StorageDead`, not reloaded at the
-switch. Unmodeled writes/effects abandon provenance. Other boolean switches use
-explicitly marked binary 0/1 feedback, including unsupported operand types and
-cross-block provenance. Integer `match` switches are not distance-instrumented yet.
+integer locals/constants feeding a boolean switch. Copies and boolean negation
+are followed across MIR blocks: each block's exit provenance is merged from all
+its predecessors, and a local survives the merge only when every predecessor
+agrees on its comparison. Operand values are captured at the comparison, before
+later mutation or `StorageDead`, not reloaded at the switch; a comparison
+defined in one block is snapshotted in that block for switches elsewhere.
+Unmodeled writes/effects abandon provenance. Other boolean switches use
+explicitly marked binary 0/1 feedback, including unsupported operand types.
+Integer `match` switches are not distance-instrumented yet.
 
 Arithmetic is shared between the driver tests and the small std-only runtime.
-Operands are widened to `i64`; raw distances stay exact `u64` integers, including
-the maximum `i32` distance of 2^32. No floating-point conversion occurs until
+Operands of every integer type that converts losslessly to `i128` (signed
+`i8` through `i128` including `isize`, unsigned `u8` through `u64` including
+`usize`; `u128` is excluded) are widened to `i128`; raw distances stay exact
+`u64` integers and clamp at 2^32. No floating-point conversion occurs until
 fitness normalization. The runtime verifies that the predicate agrees with the
 actual switch outcome; inconsistent provenance falls back to binary feedback.
 

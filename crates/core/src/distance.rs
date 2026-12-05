@@ -1,5 +1,9 @@
 //! Shared, std-only distance arithmetic used by the core tests and SUT monitor.
 
+/// Raw distances are clamped to this bound so every numeric trace record stays
+/// within the `u64` format limits and remains comparable across operand types.
+pub const MAX_DISTANCE: u64 = 1 << 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Operator {
@@ -35,7 +39,7 @@ impl Operator {
         }
     }
 
-    pub fn evaluate(self, left: i32, right: i32) -> bool {
+    pub fn evaluate(self, left: i128, right: i128) -> bool {
         match self {
             Self::Eq => left == right,
             Self::Ne => left != right,
@@ -64,10 +68,13 @@ impl Distances {
     }
 }
 
-pub fn i32_distances(
+/// Exact integer distances for any operand type that converts losslessly to
+/// `i128`. Differences beyond `MAX_DISTANCE` are clamped, which preserves the
+/// ordering semantics the search relies on without leaving the trace format.
+pub fn int_distances(
     operator: Operator,
-    left: i32,
-    right: i32,
+    left: i128,
+    right: i128,
     negated: bool,
     actual: bool,
 ) -> Distances {
@@ -76,11 +83,21 @@ pub fn i32_distances(
         // Never report a numeric gradient inconsistent with the actual switch.
         return Distances::boolean(actual);
     }
-    let (left, right) = (i64::from(left), i64::from(right));
-    let difference = left.abs_diff(right);
+    // Same-sign differences never overflow the u128 bit-pattern subtraction;
+    // opposite signs add magnitudes, whose maximum (2^128 - 1) still fits.
+    let difference: u128 = if (left < 0) == (right < 0) {
+        let (larger, smaller) = if left > right {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        (larger as u128) - (smaller as u128)
+    } else {
+        left.unsigned_abs() + right.unsigned_abs()
+    };
     let (mut when_true, mut when_false) = match operator {
-        Operator::Eq => (difference, u64::from(left == right)),
-        Operator::Ne => (u64::from(left == right), difference),
+        Operator::Eq => (difference, u128::from(left == right)),
+        Operator::Ne => (u128::from(left == right), difference),
         Operator::Lt if left < right => (0, difference),
         Operator::Lt => (difference + 1, 0),
         Operator::Le if left <= right => (0, difference + 1),
@@ -93,9 +110,10 @@ pub fn i32_distances(
     if negated {
         std::mem::swap(&mut when_true, &mut when_false);
     }
+    let clamp = |value: u128| u64::try_from(value).unwrap_or(MAX_DISTANCE);
     Distances {
-        when_true,
-        when_false,
+        when_true: clamp(when_true),
+        when_false: clamp(when_false),
         precise: true,
     }
 }

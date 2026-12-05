@@ -34,7 +34,9 @@ replacement for the old generator's typed test-case model.
 - [x] Control-dependence analysis with explicit exit/unwind/nontermination policy.
 - [x] Opt-in normal-flow block instrumentation and execution-feedback smoke test.
 - [x] First i32 comparison distances and fitness for unambiguous acyclic CDG prerequisite chains.
-- [ ] Extend distance provenance across MIR blocks and support additional numeric types/match targets.
+- [x] Extend branch-distance provenance across MIR blocks.
+- [x] Support additional integer operand types for branch distances.
+- [ ] Instrument integer `match` switches with per-arm distances.
 
 ## Native engine migration
 

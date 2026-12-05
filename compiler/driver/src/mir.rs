@@ -83,7 +83,7 @@ impl Options {
                         true_target: branch.true_target.as_usize(),
                         false_target: branch.false_target.as_usize(),
                         strategy: if branch.comparison.is_some() {
-                            "i32_comparison"
+                            "int_comparison"
                         } else {
                             "boolean_fallback"
                         }

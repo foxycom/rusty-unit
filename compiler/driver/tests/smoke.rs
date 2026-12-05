@@ -541,7 +541,7 @@ fn instrumentation_rejects_missing_runtime_and_mixed_analysis() {
 #[test]
 fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
     use rusty_unit_core::{
-        distance::{Operator, i32_distances},
+        distance::{Operator, int_distances},
         feedback::{BranchGoal, branch_fitness, parse_trace},
         mir_model::Analysis,
     };
@@ -563,7 +563,7 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
     source.push_str(
         "\npub mod rusty_monitor;\n#[cfg(test)] mod rusty_tests { #[test] fn generated() {\n",
     );
-    let mut cases = Vec::new();
+    let mut cases: Vec<(u64, &str, i128, i128)> = Vec::new();
     for (name, op) in [
         ("lt", Some(Operator::Lt)),
         ("le", Some(Operator::Le)),
@@ -573,7 +573,7 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
         ("ge", Some(Operator::Ge)),
         ("negated", None),
         ("snapshot", None),
-        ("fallback", None),
+        ("fallback", Some(Operator::Lt)),
     ] {
         for x in [i32::MIN, i32::MAX, 30, 11, 10, 9] {
             let id = cases.len() as u64 + 1;
@@ -587,11 +587,20 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
                     }
                 }
                 "fallback" => i32::from(x < 10),
-                _ => i32::from(op.unwrap().evaluate(x, 10)),
+                _ => i32::from(op.unwrap().evaluate(i128::from(x), 10)),
             };
             source.push_str(&format!("super::rusty_monitor::set_test_id({id}); assert_eq!(super::{name}({x}), {expected});\n"));
-            cases.push((id, name, x, 10));
+            cases.push((id, name, i128::from(x), 10));
         }
+    }
+    // u32 operands must widen losslessly into the monitor's i128 operands.
+    for x in [u32::MIN, u32::MAX, 30, 11, 10, 9] {
+        let id = cases.len() as u64 + 1;
+        source.push_str(&format!(
+            "super::rusty_monitor::set_test_id({id}); assert_eq!(super::unsigned({x}), {});\n",
+            i32::from(x < 10)
+        ));
+        cases.push((id, "unsigned", i128::from(x), 10));
     }
     for (x, y) in [(i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
         let id = cases.len() as u64 + 1;
@@ -599,7 +608,7 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
             "super::rusty_monitor::set_test_id({id}); assert_eq!(super::pair({x}, {y}), {});\n",
             i32::from(x < y)
         ));
-        cases.push((id, "pair", x, y));
+        cases.push((id, "pair", i128::from(x), i128::from(y)));
     }
     for (x, y) in [(30, 0), (11, 0), (10, 0), (9, 0), (9, 5)] {
         let id = cases.len() as u64 + 1;
@@ -613,7 +622,25 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
                 2
             }
         ));
-        cases.push((id, "nested", x, y));
+        cases.push((id, "nested", i128::from(x), i128::from(y)));
+    }
+    // The comparison is defined in the entry block but switched on after the
+    // outer switch; feedback must stay precise across that block boundary.
+    for (x, y) in [
+        (i32::MIN, 1),
+        (i32::MAX, 1),
+        (30, -1),
+        (11, 1),
+        (10, 1),
+        (9, 1),
+        (9, -1),
+    ] {
+        let id = cases.len() as u64 + 1;
+        let expected = if y > 0 { i32::from(x < 10) } else { -1 };
+        source.push_str(&format!(
+            "super::rusty_monitor::set_test_id({id}); assert_eq!(super::cross_block({x}, {y}), {expected});\n"
+        ));
+        cases.push((id, "cross_block", i128::from(x), i128::from(y)));
     }
     source.push_str("} }\n");
     fs::write(scratch.0.join("src/lib.rs"), source).unwrap();
@@ -649,7 +676,7 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
     );
     let tests = parse_trace(&fs::read_to_string(scratch.0.join("trace.txt")).unwrap()).unwrap();
     for &(id, name, x, right) in &cases {
-        if name == "nested" {
+        if name == "nested" || name == "cross_block" {
             continue;
         }
         let model = function(name);
@@ -661,10 +688,6 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
             .unwrap();
         assert_eq!(events.len(), 1);
         let distances = events[0].distances;
-        if name == "fallback" {
-            assert!(!distances.precise);
-            continue;
-        }
         let operator = match branch.operator.as_deref().unwrap() {
             "eq" => Operator::Eq,
             "ne" => Operator::Ne,
@@ -674,7 +697,7 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
             "ge" => Operator::Ge,
             other => panic!("{other}"),
         };
-        let expected = i32_distances(
+        let expected = int_distances(
             operator,
             x,
             right,
@@ -685,6 +708,36 @@ fn branch_distances_and_fitness_follow_actual_instrumented_execution() {
             distances, expected,
             "wrong captured operands in {name}({x})"
         );
+    }
+    let model = function("cross_block");
+    assert_eq!(model.branches.len(), 2);
+    let condition = model
+        .branches
+        .iter()
+        .find(|branch| branch.operator.as_deref() == Some("lt"))
+        .expect("cross_block must keep the comparison provenance");
+    for &(id, _, x, y) in cases.iter().filter(|case| case.1 == "cross_block") {
+        let observed = tests[&id].branches.get(&(model.trace_id, condition.block));
+        if y <= 0 {
+            // The outer switch routed around the condition; no feedback may be
+            // invented for an unobserved switch.
+            assert!(observed.is_none());
+            continue;
+        }
+        let events = observed.unwrap();
+        assert_eq!(events.len(), 1);
+        let expected = int_distances(
+            Operator::Lt,
+            x,
+            10,
+            condition.negated,
+            Operator::Lt.evaluate(x, 10) ^ condition.negated,
+        );
+        assert_eq!(
+            events[0].distances, expected,
+            "cross-block distance for cross_block({x}, {y})"
+        );
+        assert!(events[0].distances.precise);
     }
     let model = function("nested");
     assert_eq!(model.branches.len(), 2);

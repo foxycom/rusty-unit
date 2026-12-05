@@ -27,6 +27,17 @@ pub fn negated(x: i32) -> i32 {
 pub fn fallback(x: i64) -> i32 {
     if x < 10 { 1 } else { 0 }
 }
+pub fn unsigned(x: u32) -> i32 {
+    if x < 10 { 1 } else { 0 }
+}
+pub fn cross_block(x: i32, y: i32) -> i32 {
+    let condition = x < 10;
+    if y > 0 {
+        if condition { 1 } else { 0 }
+    } else {
+        -1
+    }
+}
 pub fn snapshot(mut x: i32) -> i32 {
     let condition = x < 10;
     x = 1000;

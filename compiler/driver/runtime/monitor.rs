@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[path = "branch_distance.rs"]
 mod branch_distance;
-use branch_distance::{Distances, Operator, i32_distances};
+use branch_distance::{Distances, Operator, int_distances};
 
 thread_local! { static TEST_ID: Cell<u64> = const { Cell::new(0) }; }
 static TRACE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
@@ -23,19 +23,19 @@ pub fn trace_block(function: u64, block: u64) {
     write_event(format_args!("{function} {block}"), false);
 }
 
-pub fn trace_branch_i32(
+pub fn trace_branch_int(
     function: u64,
     source: u64,
     when_true: u64,
     when_false: u64,
-    left: i32,
-    right: i32,
+    left: i128,
+    right: i128,
     operator: u64,
     negated: bool,
     actual: bool,
 ) {
     let distances = Operator::from_code(operator)
-        .map(|op| i32_distances(op, left, right, negated, actual))
+        .map(|op| int_distances(op, left, right, negated, actual))
         .unwrap_or_else(|| Distances::boolean(actual));
     trace_branch(function, source, when_true, when_false, distances);
 }
