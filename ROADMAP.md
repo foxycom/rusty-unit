@@ -56,6 +56,7 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Report directly observed integer arm fitness.
 - [x] Use integer arm fitness for fixed-target selection.
 - [x] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
+- [x] Format generated Rust tests before export.
 - [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
@@ -70,8 +71,8 @@ directly observed arm fitness. A nine-candidate, equal-seed fixture verifies tha
 the measured distance selects the parent of an archived arm-covering offspring.
 DynaMOSA also activates goals through unambiguous mixed Boolean/arm chains;
 the engine fixture verifies that an observed arm unlocks its nested Boolean
-goals, while the default edge does not. Resume with generated-test formatting
-and broaden supported crate inputs as described below.
+goals, while the default edge does not. Archived test modules are formatted
+separately and replayed without instrumentation. Resume with broader crate inputs.
 The obsolete metrics tools have been retired. Track remaining legacy parity
 before retiring the reference code.
 The primitive demo still
@@ -353,6 +354,12 @@ references, not an alternate supported application.
 
 ### Parallel work / limits
 
+**Generated test formatting — implemented.** The archive exports standalone
+modules under `generated-tests/`, keyed by their original source paths.
+Only generated code is formatted. The engine verifies the formatted archive
+without instrumentation; the method integration test also checks the exported
+module with `rustfmt --check` and verifies the unchanged original-source prefix.
+
 Other integer switch types, shared/default targets and richer CFG fitness
 remain outside the initial match-arm scope. Automatic assertion/oracle inference
 is not part of the current milestones.
@@ -382,6 +389,21 @@ For broader use, prioritize:
 3. Make verified test modules easy to import into the original crate. Keep
    coverage/smoke tests distinct from checks with explicit expected behavior;
    current generated tests do not infer assertions.
+
+### Evaluation corpus smoke run
+
+The archive-formatting milestone tried all seven checked-in evaluation packages
+without changing their sources. The engine rejected `gamie`, `humantime`,
+`lsd`, `quick-xml`, `tight`, and `toycrate` at its dependency/feature check.
+It rejected `time` earlier at the copy step because of the internal license
+symlinks in `time-macros`. The current corpus also has legacy monitor modules;
+`lsd` and `tight` additionally need binary-target support.
+
+Standalone excerpts verified generation, formatting, and uninstrumented replay
+against corpus code, not against the complete benchmark packages. At seed 42
+and 64 DynaMOSA candidates each, the three `time` year utilities replayed six
+archived tests with 22/22 normal-flow blocks covered. The standalone
+`toycrate` `alohomora` function replayed four tests with 17/20 blocks covered.
 
 ## Deferred decision: serverless experiment storage
 

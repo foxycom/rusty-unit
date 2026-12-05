@@ -1,4 +1,4 @@
-use super::{Analysis, Fixture, observed_entries};
+use super::{Analysis, Fixture, assert_archived_program, observed_entries};
 use rusty_unit_core::associated::MethodSignatures;
 use rusty_unit_core::generic::{Catalog, GenericSignatures, ScalarArgument};
 use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
@@ -67,7 +67,7 @@ fn generic_search_saves_the_proven_type_and_verifies_the_archive() {
             .unwrap();
         assert!(rust.contains("crate::measure::<i32>("));
         if first.archive.contains(candidate) {
-            assert!(archived_rust.contains(&rust));
+            assert_archived_program(&archived_rust, &rust);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", candidate.id)));
         }
     }

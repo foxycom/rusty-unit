@@ -1,4 +1,4 @@
-use super::{Analysis, Fixture, observed_entries};
+use super::{Analysis, Fixture, assert_archived_program, observed_entries};
 use rusty_unit_core::generic::{Catalog, ScalarArgument};
 use rusty_unit_core::test_case::{Signatures, Statement, Structs, TestCase};
 use rusty_unit_engine::search;
@@ -63,7 +63,7 @@ fn search_constructs_and_consumes_both_generic_struct_instantiations() {
         let rust = program.render_with_structs(&signatures, &structs).unwrap();
         assert!(rust.contains(&format!("crate::Packet::<{}>", expected.rust_name())));
         if first.archive.contains(candidate) {
-            assert!(archived_rust.contains(&rust));
+            assert_archived_program(&archived_rust, &rust);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", candidate.id)));
         }
     }

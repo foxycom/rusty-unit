@@ -1,4 +1,4 @@
-use super::{Fixture, observed_entries};
+use super::{Fixture, assert_archived_program, observed_entries};
 use rusty_unit_core::associated::MethodSignatures;
 use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
 use rusty_unit_engine::search;
@@ -66,7 +66,7 @@ fn shared_and_mutable_reborrows_are_generated_measured_and_verified() {
         assert!(rust.contains("= &*value_"), "{rust}");
         assert!(rust.contains("= &mut *value_"), "{rust}");
         if first.archive.contains(candidate) {
-            assert!(archived_rust.contains(&rust));
+            assert_archived_program(&archived_rust, &rust);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", candidate.id)));
         }
     }

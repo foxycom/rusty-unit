@@ -1,4 +1,4 @@
-use super::Fixture;
+use super::{Fixture, assert_archived_program};
 use rusty_unit_core::test_case::{Literal, Signatures, Statement, Structs, TestCase};
 use rusty_unit_engine::{Algorithm, search_with_algorithm};
 use std::fs;
@@ -94,7 +94,7 @@ fn structural_search_edits_real_method_programs_and_replays_its_archive() {
             removed |= program.statements.len() < parent_len;
         }
         if summary.archive.contains(case) {
-            assert!(archive_source.contains(&rust));
+            assert_archived_program(&archive_source, &rust);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", case.id)));
         }
     }
@@ -160,7 +160,7 @@ fn mutation_preserves_typed_program_shape_and_uses_the_same_budget_as_random_sea
     for (index, (case, child)) in mutation.candidates.iter().zip(&programs).enumerate() {
         let rendered = child.render_with_structs(&signatures, &structs).unwrap();
         if mutation.archive.contains(case) {
-            assert!(archived_rust.contains(&rendered));
+            assert_archived_program(&archived_rust, &rendered);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", case.id)));
         }
         if case.function == "no_inputs" {

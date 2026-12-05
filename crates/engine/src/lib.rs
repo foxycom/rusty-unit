@@ -288,6 +288,9 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 .is_some_and(|k| k.iter().any(|v| v == "lib"))
         })
         .ok_or("library target required")?;
+    let edition = library["edition"]
+        .as_str()
+        .ok_or("missing library edition")?;
     let crate_name = library["name"]
         .as_str()
         .ok_or("missing crate name")?
@@ -919,11 +922,13 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         .collect();
     write_tests(
         &originals,
-        &library_source,
         &work,
         &archive,
         &rendered,
-        false,
+        TestOutput::Archive {
+            runner: &runner,
+            edition,
+        },
     )?;
     // These files were exclusively created by this run after collision checks.
     fs::remove_file(runtime_dir.join("rusty_monitor.rs")).map_err(|e| e.to_string())?;
@@ -1039,11 +1044,12 @@ impl BatchContext<'_> {
     ) -> Result<evaluation::BatchEvaluation> {
         write_tests(
             self.originals,
-            self.library,
             &runner.root,
             candidates,
             rendered,
-            true,
+            TestOutput::Instrumented {
+                library: self.library,
+            },
         )?;
         let target = (output != runner.output).then(|| runner.output.join("target-generations"));
         let timeout = deadline.map_or(runner.timeout, |deadline| {
@@ -1132,17 +1138,27 @@ fn identifier(text: &str) -> bool {
     !text.contains("::") && rusty_unit_core::test_case::valid_path(text)
 }
 
+enum TestOutput<'a> {
+    Instrumented {
+        library: &'a Path,
+    },
+    Archive {
+        runner: &'a Runner,
+        edition: &'a str,
+    },
+}
+
 fn write_tests(
     originals: &BTreeMap<PathBuf, String>,
-    library: &Path,
     root: &Path,
     cases: &[Candidate],
     rendered: &BTreeMap<u64, String>,
-    instrumented: bool,
+    output: TestOutput<'_>,
 ) -> Result<()> {
+    let instrumented = matches!(output, TestOutput::Instrumented { .. });
     for (file, original) in originals {
         let mut text = original.clone();
-        if file == library && instrumented {
+        if matches!(&output, TestOutput::Instrumented { library } if file.as_path() == *library) {
             text.push_str("\npub mod rusty_monitor;\n");
         }
         let local: Vec<_> = cases
@@ -1150,16 +1166,22 @@ fn write_tests(
             .filter(|case| root.join(&case.source) == *file)
             .collect();
         if !local.is_empty() {
-            text.push_str("\n#[cfg(test)] mod rusty_tests {\n");
+            let mut module = String::from("#[cfg(test)] mod rusty_tests {\n");
             for case in local {
-                text.push_str(&format!("#[test] fn case_{}() {{", case.id));
+                module.push_str(&format!("#[test] fn case_{}() {{", case.id));
                 if instrumented {
-                    text.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
+                    module.push_str(&format!("crate::rusty_monitor::set_test_id({});", case.id));
                 }
-                text.push_str(&rendered[&case.id]);
-                text.push_str("}\n");
+                module.push_str(&rendered[&case.id]);
+                module.push_str("}\n");
             }
-            text.push_str("}\n");
+            module.push_str("}\n");
+            if let TestOutput::Archive { runner, edition } = &output {
+                let source = file.strip_prefix(root).map_err(|e| e.to_string())?;
+                module = runner.format_archive(source, edition, &module)?;
+            }
+            text.push('\n');
+            text.push_str(&module);
         }
         fs::write(file, text).map_err(|e| e.to_string())?;
     }
@@ -1223,6 +1245,33 @@ struct Runner {
     stage: usize,
 }
 impl Runner {
+    fn format_archive(&self, source: &Path, edition: &str, module: &str) -> Result<String> {
+        let file = self.output.join("generated-tests").join(source);
+        fs::create_dir_all(file.parent().ok_or("missing generated-test directory")?)
+            .map_err(|e| e.to_string())?;
+        fs::write(&file, module).map_err(|e| e.to_string())?;
+        let diagnostics = self.output.join("formatting.stderr");
+        let mut command = Command::new("rustfmt");
+        command
+            .args(["--edition", edition, "--config", "skip_children=true"])
+            .arg(&file)
+            .current_dir(&self.output)
+            .env("RUSTUP_TOOLCHAIN", toolchain())
+            .stdout(Stdio::null())
+            .stderr(File::create(&diagnostics).map_err(|e| e.to_string())?);
+        let status = run_process(&mut command, self.timeout, || {
+            StageError::Timeout(format!(
+                "rustfmt timed out; inspect {}",
+                diagnostics.display()
+            ))
+        })
+        .map_err(|e| format!("cannot format generated tests: {}", e.message()))?;
+        if !status.success() {
+            return Err(format!("rustfmt failed; inspect {}", diagnostics.display()));
+        }
+        fs::read_to_string(file).map_err(|e| e.to_string())
+    }
+
     fn run(&mut self, label: &str, args: &[&str], env: &[(&str, String)]) -> Result<()> {
         if self
             .execute(label, args, env)
@@ -1295,35 +1344,43 @@ impl Runner {
         for (key, value) in env {
             command.env(key, value);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
+        run_process(&mut command, timeout, timeout_error)
+    }
+}
+
+fn run_process(
+    command: &mut Command,
+    timeout: Duration,
+    timeout_error: impl Fn() -> StageError,
+) -> std::result::Result<ExitStatus, StageError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    return Err(StageError::Io(
+        "process-group timeouts currently require macOS or Linux".into(),
+    ));
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
-        #[cfg(not(unix))]
-        return Err(StageError::Io(
-            "process-group timeouts currently require macOS or Linux".into(),
-        ));
-        let mut child = command.spawn()?;
-        let started = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            if started.elapsed() >= timeout {
-                #[cfg(unix)]
-                unsafe {
-                    unsafe extern "C" {
-                        fn kill(pid: i32, signal: i32) -> i32;
-                    }
-                    // This group was created exclusively for this child, never a user shell.
-                    kill(-(child.id() as i32), 9);
+        if started.elapsed() >= timeout {
+            #[cfg(unix)]
+            unsafe {
+                unsafe extern "C" {
+                    fn kill(pid: i32, signal: i32) -> i32;
                 }
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(timeout_error());
+                // This group was created exclusively for this child, never a user shell.
+                kill(-(child.id() as i32), 9);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timeout_error());
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

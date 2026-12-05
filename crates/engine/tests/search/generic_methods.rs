@@ -1,4 +1,4 @@
-use super::{Analysis, Fixture, observed_entries};
+use super::{Analysis, Fixture, assert_archived_program, observed_entries};
 use rusty_unit_core::associated::{Catalog, MethodSignatures};
 use rusty_unit_core::generic::ScalarArgument;
 use rusty_unit_core::test_case::{Signatures, Statement, Structs, TestCase};
@@ -65,7 +65,7 @@ fn search_executes_the_concrete_method_chain_and_replays_its_archive() {
             .unwrap();
         assert!(rust.contains("crate::Packet::<i32>::update(&mut value_0, "));
         if first.archive.contains(candidate) {
-            assert!(archived_rust.contains(&rust));
+            assert_archived_program(&archived_rust, &rust);
             assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", candidate.id)));
         }
     }

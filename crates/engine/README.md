@@ -2,7 +2,8 @@
 
 Build all active components from the repository root with `make build`, or build
 the CLI and its companion driver with `make engine`. No Java, Gradle, Redis or
-PostgreSQL is needed. The root nightly selector applies to every active package.
+PostgreSQL is needed. The root nightly selector applies to every active package
+and supplies the `rustfmt` used for test export.
 
 ```sh
 make search-example
@@ -194,6 +195,12 @@ graphs remain outside dynamic activation.
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
   final copy, leaving ordinary Rust tests without runtime-helper calls.
+- `generated-tests/`: standalone formatted test modules. Each relative path
+  identifies the original source file to which that module was appended in
+  `crate/` (for example, `generated-tests/src/lib.rs`). To import a module,
+  append its contents to the corresponding source file, not to an integration
+  test crate. Only the generated text is formatted, using the target's Rust
+  edition. A successful summary means the formatted modules passed replay.
 - Stage `.stdout`/`.stderr` logs and separate Cargo target directories. Failed or
   timed-out runs are retained with logs instead of being mistaken for success.
 

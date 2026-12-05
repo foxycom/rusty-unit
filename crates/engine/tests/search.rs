@@ -95,6 +95,18 @@ fn observed_entries<'a>(trace: &str, analysis: &'a Analysis) -> BTreeMap<u64, Ve
     entry_calls
 }
 
+fn assert_archived_program(archive: &str, program: &str) {
+    // Rustfmt can wrap struct literals and call arguments and add trailing commas.
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            .replace(",}", "}")
+            .replace(",)", ")")
+    };
+    assert!(compact(archive).contains(&compact(program)), "{program}");
+}
+
 #[test]
 fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
     use rusty_unit_core::associated::MethodSignatures;
@@ -137,6 +149,11 @@ fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation()
 
     let archive_source = result.join("crate/src/lib.rs");
     let archived_rust = fs::read_to_string(&archive_source).unwrap();
+    let standalone = result.join("generated-tests/src/lib.rs");
+    let exported = fs::read_to_string(&standalone).unwrap();
+    assert_eq!(archived_rust, format!("{source}\n{exported}"));
+    assert!(exported.starts_with("#[cfg(test)]\nmod rusty_tests {\n    #[test]\n"));
+    successful_format_check(&standalone);
     let expected = [
         "Point::new",
         "Point::read",
@@ -156,7 +173,7 @@ fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation()
             .render_with_methods(&signatures, &structs, &methods)
             .unwrap();
         if first.archive.contains(case) {
-            assert!(archived_rust.contains(&rendered));
+            assert_archived_program(&archived_rust, &rendered);
         }
         if first_program.is_none() {
             first_rendered = rendered;
@@ -203,6 +220,21 @@ fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation()
     assert!(!rejected.status.success());
     let diagnostics = String::from_utf8_lossy(&rejected.stderr);
     assert!(diagnostics.contains("E0382"), "{diagnostics}");
+}
+
+fn successful_format_check(file: &std::path::Path) {
+    let result = std::process::Command::new("rustfmt")
+        .args(["--check", "--edition", "2024"])
+        .arg(file)
+        .env("RUSTUP_TOOLCHAIN", rusty_unit_engine::toolchain())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
