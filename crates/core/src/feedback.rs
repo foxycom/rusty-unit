@@ -80,6 +80,13 @@ pub struct BranchGoal {
     pub outcome: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct BranchGoalId {
+    pub function_id: u64,
+    pub source_block: usize,
+    pub outcome: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Fitness {
     pub approach_level: usize,

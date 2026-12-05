@@ -103,6 +103,34 @@ schema changes are required. The batch still uses no execution feedback to
 choose parents. `make crossover-example` compares the two algorithms with
 identical seeds and candidate budgets.
 
+### Fixed-target selection
+
+`--algorithm fixed-target-selection` evaluates a constant-seeded starting
+population and then generates batches of scalar mutants from evaluated parents.
+Batch size is the greater of eight candidates and two visits per callable,
+capped by the remaining candidate budget. Parents are kept separately for each
+primary callable. The preference front selects the best measured individual
+for each still-uncovered goal of that callable; the rest are ordered into
+Pareto fronts over those same goals. Goals come from the original MIR analysis
+and no dependencies are used to activate new goals. Fitness compares the
+approach level then branch distance; a missing value ranks after a measured
+one, never as a numeric zero. Within equal rank, shorter programs and then
+smaller candidate IDs come first.
+
+Each generation retains up to four passing parents per callable and rotates
+through them on the next visit. An unavailable or unmutable parent falls back
+to the constant-seeding candidate at that position, without consuming an extra
+slot. All instrumented generations share one `--timeout-seconds` budget;
+analysis stages and uninstrumented archive replay retain their existing
+per-stage limits. An unsuccessful generation stops the run, without retrying.
+Use `make selection-example` for the equal-budget comparison.
+
+This mode keeps the existing greedy block-coverage archive, not the DynaMOSA
+archive. Each `generations/<n>/` contains its typed programs, logs, traces and
+evaluation, plus `selection.json` schema 1 with per-callable fronts and ordered
+parent IDs after a successful batch. A successful run also writes the ordinary
+root `summary.json`, `test-cases.json`, and the aggregated `evaluations.json`.
+
 ## Run directory
 
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy. The opt-in
@@ -152,7 +180,8 @@ An unsuccessful batch publishes no coverage or fitness and is not archived.
 Compiler diagnostic records appear in `execution.stdout`; see
 `execution.stderr` for Cargo and monitor messages. The report's `complete`
 status describes the instrumented batch, not the later archive replay.
-The search strategies do not yet use this feedback to select parents.
+The fixed-target mode uses this feedback to select parents. The other modes
+retain their original single-batch policies.
 
 The archive retains a passing test only if it adds a normal-flow block objective.
 Tests that panic are reported but not archived or counted as passing-test coverage.

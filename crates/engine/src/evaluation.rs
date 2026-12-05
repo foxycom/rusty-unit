@@ -4,8 +4,11 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitStatus;
 
-use rusty_unit_core::feedback::{BranchGoal, Fitness, TestFeedback, branch_fitness, parse_trace};
+use rusty_unit_core::feedback::{
+    BranchGoal, BranchGoalId, Fitness, TestFeedback, branch_fitness, parse_trace,
+};
 use rusty_unit_core::mir_model::{Analysis, Function};
+use rusty_unit_core::selection::FitnessVector;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -31,27 +34,34 @@ enum BatchStatus {
     IncompleteFeedback,
 }
 
-#[derive(Clone, Copy, Serialize)]
-struct Goal {
-    function_id: u64,
-    source_block: usize,
-    outcome: bool,
-}
-
 #[derive(Serialize)]
 struct BranchEvaluation {
     #[serde(flatten)]
-    goal: Goal,
+    goal: BranchGoalId,
     #[serde(flatten)]
     fitness: Fitness,
 }
 
 #[derive(Serialize)]
 pub(super) struct CaseEvaluation {
-    id: u64,
+    pub(super) id: u64,
     pub(super) outcome: CaseOutcome,
     pub(super) covered_blocks: Vec<(u64, usize)>,
     branch_fitness: Vec<BranchEvaluation>,
+}
+
+impl CaseEvaluation {
+    pub(super) fn fitness_vector(&self) -> FitnessVector {
+        self.branch_fitness
+            .iter()
+            .map(|entry| {
+                (
+                    entry.goal,
+                    (entry.fitness.approach_level, entry.fitness.branch_distance),
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Serialize)]
@@ -60,7 +70,7 @@ pub(super) struct BatchEvaluation {
     status: BatchStatus,
     pub(super) error: Option<String>,
     pub(super) total_blocks: usize,
-    branch_goals: Vec<Goal>,
+    pub(super) branch_goals: Vec<BranchGoalId>,
     pub(super) cases: Vec<CaseEvaluation>,
 }
 
@@ -129,7 +139,7 @@ struct Objectives<'a> {
     by_id: BTreeMap<u64, &'a Function>,
     by_name: BTreeMap<&'a str, &'a Function>,
     blocks: BTreeSet<(u64, usize)>,
-    goals: BTreeMap<u64, Vec<Goal>>,
+    goals: BTreeMap<u64, Vec<BranchGoalId>>,
     generic_ids: &'a BTreeSet<u64>,
 }
 
@@ -150,7 +160,7 @@ impl<'a> Objectives<'a> {
                 .iter()
                 .filter(|branch| blocks.contains(&(id, branch.block)))
                 .flat_map(|branch| {
-                    [false, true].map(|outcome| Goal {
+                    [false, true].map(|outcome| BranchGoalId {
                         function_id: id,
                         source_block: branch.block,
                         outcome,

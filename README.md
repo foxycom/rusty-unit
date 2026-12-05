@@ -35,7 +35,8 @@ per-candidate coverage and available branch fitness in `evaluations.json`.
 Additional targets: `make test-core`, `make analyze-example`, `make feedback-example`,
 `make distance-example`, and `make mutation-example`. Use `make seeding-example`
 or `make callable-seeding-example` to compare the seeding modes against random search,
-and `make crossover-example` to compare crossover against constant seeding.
+and `make crossover-example` or `make selection-example` to compare against
+constant seeding.
 VS Code loads the root workspace; matching tasks are in
 `.vscode/tasks.json`.
 
@@ -47,8 +48,9 @@ for supported by-value consumers and inherent method sequences. Try
 `make struct-example`, `make method-example`, `make borrow-example`,
 `make generic-example`, `make generic-struct-example`, or
 `make generic-method-example` for a generic impl with an associated return type.
-Random search remains the default. The opt-in seeding, mutation, and crossover modes are not
-coverage-guided or DynaMOSA.
+Random search remains the default. The opt-in fixed-target selection mode uses
+branch fitness between batches. Dynamic target activation and DynaMOSA are
+not implemented.
 Generated tests do not infer assertions. The engine saves the validated typed
 programs in `test-cases.json`. References are limited to scoped loans and
 reborrows of supported structs. Reference returns and arbitrary method chains

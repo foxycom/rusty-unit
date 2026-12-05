@@ -13,6 +13,8 @@ mod evaluation;
 mod mutation;
 #[path = "search/seeding.rs"]
 mod seeding;
+#[path = "search/selection.rs"]
+mod selection;
 
 #[path = "search/borrows.rs"]
 mod borrows;

@@ -58,14 +58,14 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed slice: per-candidate execution feedback (first part of 5e).
-The obsolete metrics tools have been retired. Resume with fixed-target
-selection and non-dominated sorting.
+Last completed milestone: per-candidate feedback and fixed-target selection (5e).
+The obsolete metrics tools have been retired. Resume with dynamic target
+activation and DynaMOSA's archive/selection logic.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Use `make crossover-example` alongside the
+test count for future milestones. Use `make selection-example` alongside the
 seeding, mutation, method, borrow and generic demos.
 
 For every implementation slice:
@@ -234,14 +234,18 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   At seed 42 and 24 candidates, `make crossover-example` covers 8/8
   normal-flow blocks versus 7/8 with constant seeding alone; the additional
   block requires two distinct calls in one test.
-- **5e — In progress: per-candidate evaluation implemented; fixed-target
-  selection next.** `evaluations.json` schema 1 records measured block
+- **5e — Implemented: per-candidate evaluation and fixed-target selection.**
+  `evaluations.json` schema 1 records measured block
   coverage and available branch fitness separately from test outcomes. Missing
   fitness is not zero. Failed or incomplete batches retain statuses and logs
-  without publishing fitness. Existing batch search policies remain unchanged.
+  without publishing fitness. The opt-in fixed-target mode evaluates multiple
+  batches and selects parents using a preference front and non-dominated sorting.
+  At seed 42 and 32 candidates, `make selection-example` covers 7/7 normal-flow
+  blocks versus 6/7 with constant seeding. The new block comes from an offspring
+  selected using measured fitness at a nested comparison.
 
-Continue with fixed-target selection and non-dominated sorting. Then add dynamic
-target activation and DynaMOSA's archive/selection logic. Keep comparisons against
+Continue with dynamic target activation and DynaMOSA's archive/selection logic.
+Keep comparisons against
 seeded random search under identical candidate budgets.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
 reference operator cases captured from Java before retiring those components.
@@ -308,6 +312,9 @@ references, not an alternate supported application.
   two-parent lineage and fallback, actual call order, and replay of an archived child.
 - `crates/engine/tests/search/evaluation.rs`: actual nested-branch fitness,
   unknown goals, compiler rejection and incomplete execution reports.
+- `crates/core/tests/selection.rs` and `crates/engine/tests/search/selection.rs`:
+  stable preference and Pareto fronts, exclusion of failed parents, and measured
+  fitness changing parent selection in an equal-budget run.
 - `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
   removal of dependent statements, and crossover with closed scopes and dependencies.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.

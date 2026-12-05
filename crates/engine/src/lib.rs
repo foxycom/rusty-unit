@@ -5,6 +5,7 @@ mod evaluation;
 mod methods;
 mod mutation;
 mod seeding;
+mod selection;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -39,6 +40,7 @@ pub enum Algorithm {
     ConstantSeeding,
     CallableSeeding,
     Crossover,
+    FixedTargetSelection,
     ScalarMutation,
     StructuralMutation,
 }
@@ -50,6 +52,7 @@ impl Algorithm {
             Self::ConstantSeeding => "constant-seeding",
             Self::CallableSeeding => "callable-seeding",
             Self::Crossover => "crossover",
+            Self::FixedTargetSelection => "fixed-target-selection",
             Self::ScalarMutation => "scalar-mutation",
             Self::StructuralMutation => "structural-mutation",
         }
@@ -65,10 +68,11 @@ impl std::str::FromStr for Algorithm {
             "constant-seeding" => Ok(Self::ConstantSeeding),
             "callable-seeding" => Ok(Self::CallableSeeding),
             "crossover" => Ok(Self::Crossover),
+            "fixed-target-selection" => Ok(Self::FixedTargetSelection),
             "scalar-mutation" => Ok(Self::ScalarMutation),
             "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, crossover, scalar-mutation or structural-mutation"
+                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, crossover, fixed-target-selection, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -305,8 +309,10 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
         ("RU_MIR_OUTPUT", mir_path.display().to_string()),
     ];
-    let uses_constant_seeds =
-        matches!(algorithm, Algorithm::ConstantSeeding | Algorithm::Crossover);
+    let uses_constant_seeds = matches!(
+        algorithm,
+        Algorithm::ConstantSeeding | Algorithm::Crossover | Algorithm::FixedTargetSelection
+    );
     if uses_constant_seeds {
         analysis_env.push(("RU_MIR_COMPARISON_CONSTANTS", "1".into()));
     }
@@ -607,6 +613,38 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         }
         fs::write(file, text).map_err(|e| e.to_string())?;
     }
+    let catalogs = ProgramCatalogs {
+        signatures: &signatures,
+        structs: &structs,
+        methods: &methods,
+        generics: &generics,
+        generic_struct_keys: &generic_struct_keys,
+    };
+    let batch_context = BatchContext {
+        originals: &originals,
+        library: &library_source,
+        crate_name: &crate_name,
+        mir: &mir,
+        selected: functions
+            .iter()
+            .flat_map(Callable::expected_calls)
+            .map(String::as_str)
+            .collect(),
+        generic_ids: &generic_trace_ids,
+    };
+    let fixed_selection = algorithm == Algorithm::FixedTargetSelection;
+    let mut selection = selection::Selection::default();
+    let mut selection_random = Random::new(config.seed ^ 0xD6E8_FEB8_6659_FD93);
+    let mut evaluations: Option<evaluation::BatchEvaluation> = None;
+    let mut generation = 0;
+    let mut batch_start = 0;
+    let batch_size = 8.max(functions.len() * 2);
+    let mut search_deadline = None;
+    let function_ids: BTreeMap<_, _> = mir
+        .functions
+        .iter()
+        .map(|body| (body.name.as_str(), body.trace_id))
+        .collect();
     let mut random = Random::new(config.seed);
     let mut candidates: Vec<Candidate> = Vec::with_capacity(config.samples);
     let mut programs: Vec<SavedProgram> = Vec::with_capacity(config.samples);
@@ -672,6 +710,16 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             None
         };
         let donor_id = crossed.as_ref().map(|(_, _, donor)| *donor);
+        let selected_offspring = selection
+            .parent(&target.name, (index - batch_start) / functions.len())
+            .and_then(|parent_id| {
+                let mut program = programs[(parent_id - 1) as usize].program.clone();
+                if program.statements.len() > 256 {
+                    return None;
+                }
+                mutation::change_scalar(&mut program, &mut selection_random)?;
+                accepts(&program).then_some((program, parent_id))
+            });
         let parent_index = if matches!(
             algorithm,
             Algorithm::ScalarMutation | Algorithm::StructuralMutation
@@ -721,7 +769,10 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             if let Some(seeds) = seeds.get(target_index) {
                 seeds.apply(visit, &mut arguments);
             }
-            if let Some((program, parent, _)) = crossed {
+            if let Some((program, parent)) = crossed
+                .map(|(program, parent, _)| (program, parent))
+                .or(selected_offspring)
+            {
                 let arguments = mutation::scalar_slots(&program);
                 (program, arguments, Some(parent))
             } else {
@@ -781,97 +832,48 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             parent_id,
             donor_id,
         });
+        if fixed_selection && (index + 1 - batch_start == batch_size || index + 1 == config.samples)
+        {
+            generation += 1;
+            let dir = output.join("generations").join(generation.to_string());
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let batch_candidates = &candidates[batch_start..];
+            let batch_programs = &programs[batch_start..];
+            catalogs.write(&dir, schema_version, batch_programs)?;
+            let deadline = *search_deadline.get_or_insert_with(|| Instant::now() + runner.timeout);
+            let report = batch_context.evaluate(
+                &mut runner,
+                &dir,
+                batch_candidates,
+                &rendered,
+                Some(deadline),
+            )?;
+            let ranking = selection.update(
+                &functions,
+                &function_ids,
+                batch_candidates,
+                batch_programs,
+                &report,
+            );
+            write_json(
+                &dir.join("selection.json"),
+                &json!({"schema_version": 1, "targets": ranking}),
+            )?;
+            if let Some(previous) = &mut evaluations {
+                previous.cases.extend(report.cases);
+            } else {
+                evaluations = Some(report);
+            }
+            batch_start = index + 1;
+        }
     }
-    let uses_methods = programs.iter().any(|case| {
-        case.program.statements.iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::AssociatedCall { .. } | Statement::GenericAssociatedCall { .. }
-            )
-        })
-    });
-    let compatible_structs: BTreeMap<_, _> = structs
-        .iter()
-        .filter(|(key, _)| schema_version >= 6 || !generic_struct_keys.contains(*key))
-        .collect();
-    let compatible_signatures: BTreeMap<_, _> = signatures
-        .iter()
-        .filter(|(_, signature)| {
-            schema_version >= 6
-                || !signature
-                    .parameters
-                    .iter()
-                    .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
-        })
-        .collect();
-    let mut ir = json!({
-        "schema_version": schema_version, "signatures": compatible_signatures, "structs": compatible_structs,
-        "cases": programs
-    });
-    if uses_methods {
-        let compatible: BTreeMap<_, _> = methods
-            .iter()
-            .filter(|(_, method)| {
-                (schema_version >= 4 || !method.has_reference_parameters())
-                    && (schema_version >= 7 || method.generic_owner.is_none())
-            })
-            .collect();
-        ir["methods"] = json!(compatible);
-    }
-    if candidates.iter().any(|case| case.type_argument.is_some()) {
-        ir["generics"] = json!(generics);
-    }
-    fs::write(
-        output.join("test-cases.json"),
-        serde_json::to_vec_pretty(&ir).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    write_tests(
-        &originals,
-        &library_source,
-        &work,
-        &candidates,
-        &rendered,
-        true,
-    )?;
-    let trace = output.join("traces.txt");
-    let execution = runner.execute(
-        "execution",
-        &[
-            "test",
-            "--offline",
-            "--lib",
-            "--message-format=json",
-            "--",
-            "rusty_tests::case_",
-            "--format=json",
-            "-Z",
-            "unstable-options",
-            "--test-threads=1",
-        ],
-        &[
-            ("RU_CRATE_NAME", crate_name.clone()),
-            ("RU_INSTRUMENT", "1".into()),
-            ("RU_TRACE_FILE", trace.display().to_string()),
-        ],
-    );
-    let selected: BTreeSet<_> = functions
-        .iter()
-        .flat_map(Callable::expected_calls)
-        .map(String::as_str)
-        .collect();
-    let evaluations = evaluation::evaluate(
-        &output,
-        &candidates,
-        &mir,
-        &selected,
-        &generic_trace_ids,
-        execution,
-    );
-    evaluations.write(&output)?;
-    if let Some(error) = evaluations.error {
-        return Err(error);
-    }
+    catalogs.write(&output, schema_version, &programs)?;
+    let evaluations = if let Some(report) = evaluations {
+        report.write(&output)?;
+        report
+    } else {
+        batch_context.evaluate(&mut runner, &output, &candidates, &rendered, None)?
+    };
     let mut covered = BTreeSet::new();
     let mut archive = Vec::new();
     for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
@@ -921,6 +923,140 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     )
     .map_err(|e| e.to_string())?;
     Ok(summary)
+}
+
+struct ProgramCatalogs<'a> {
+    signatures: &'a Signatures,
+    structs: &'a Structs,
+    methods: &'a MethodSignatures,
+    generics: &'a GenericSignatures,
+    generic_struct_keys: &'a BTreeSet<String>,
+}
+
+impl ProgramCatalogs<'_> {
+    fn write(&self, output: &Path, schema_version: u32, programs: &[SavedProgram]) -> Result<()> {
+        let statements = || programs.iter().flat_map(|case| &case.program.statements);
+        let compatible_structs: BTreeMap<_, _> = self
+            .structs
+            .iter()
+            .filter(|(key, _)| schema_version >= 6 || !self.generic_struct_keys.contains(*key))
+            .collect();
+        let compatible_signatures: BTreeMap<_, _> = self
+            .signatures
+            .iter()
+            .filter(|(_, signature)| {
+                schema_version >= 6
+                    || !signature
+                        .parameters
+                        .iter()
+                        .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
+            })
+            .collect();
+        let mut ir = json!({
+            "schema_version": schema_version, "signatures": compatible_signatures,
+            "structs": compatible_structs, "cases": programs
+        });
+        if statements().any(|statement| {
+            matches!(
+                statement,
+                Statement::AssociatedCall { .. } | Statement::GenericAssociatedCall { .. }
+            )
+        }) {
+            let compatible: BTreeMap<_, _> = self
+                .methods
+                .iter()
+                .filter(|(_, method)| {
+                    (schema_version >= 4 || !method.has_reference_parameters())
+                        && (schema_version >= 7 || method.generic_owner.is_none())
+                })
+                .collect();
+            ir["methods"] = json!(compatible);
+        }
+        if statements().any(|statement| matches!(statement, Statement::GenericCall { .. })) {
+            ir["generics"] = json!(self.generics);
+        }
+        write_json(&output.join("test-cases.json"), &ir)
+    }
+}
+
+struct BatchContext<'a> {
+    originals: &'a BTreeMap<PathBuf, String>,
+    library: &'a Path,
+    crate_name: &'a str,
+    mir: &'a Analysis,
+    selected: BTreeSet<&'a str>,
+    generic_ids: &'a BTreeSet<u64>,
+}
+
+impl BatchContext<'_> {
+    fn evaluate(
+        &self,
+        runner: &mut Runner,
+        output: &Path,
+        candidates: &[Candidate],
+        rendered: &BTreeMap<u64, String>,
+        deadline: Option<Instant>,
+    ) -> Result<evaluation::BatchEvaluation> {
+        write_tests(
+            self.originals,
+            self.library,
+            &runner.root,
+            candidates,
+            rendered,
+            true,
+        )?;
+        let target = (output != runner.output).then(|| runner.output.join("target-generations"));
+        let timeout = deadline.map_or(runner.timeout, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        let execution = runner.execute_in(
+            "execution",
+            &[
+                "test",
+                "--offline",
+                "--lib",
+                "--message-format=json",
+                "--",
+                "rusty_tests::case_",
+                "--format=json",
+                "-Z",
+                "unstable-options",
+                "--test-threads=1",
+            ],
+            &[
+                ("RU_CRATE_NAME", self.crate_name.into()),
+                ("RU_INSTRUMENT", "1".into()),
+                (
+                    "RU_TRACE_FILE",
+                    output.join("traces.txt").display().to_string(),
+                ),
+            ],
+            output,
+            target.as_deref(),
+            timeout,
+        );
+        let report = evaluation::evaluate(
+            output,
+            candidates,
+            self.mir,
+            &self.selected,
+            self.generic_ids,
+            execution,
+        );
+        report.write(output)?;
+        if let Some(error) = &report.error {
+            return Err(error.clone());
+        }
+        Ok(report)
+    }
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<()> {
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn scalar_type(value: &Value) -> Option<ValueType> {
@@ -1067,16 +1203,35 @@ impl Runner {
         args: &[&str],
         env: &[(&str, String)],
     ) -> std::result::Result<ExitStatus, StageError> {
+        self.execute_in(label, args, env, &self.output.clone(), None, self.timeout)
+    }
+
+    fn execute_in(
+        &mut self,
+        label: &str,
+        args: &[&str],
+        env: &[(&str, String)],
+        output: &Path,
+        target: Option<&Path>,
+        timeout: Duration,
+    ) -> std::result::Result<ExitStatus, StageError> {
+        let timeout_error = || {
+            StageError::Timeout(format!(
+                "{label} exceeded its process timeout; run retained at {}",
+                output.display()
+            ))
+        };
+        if timeout.is_zero() {
+            return Err(timeout_error());
+        }
         self.stage += 1;
+        let stage_target = self.output.join(format!("target-{}", self.stage));
         let mut command = Command::new("cargo");
         command
             .args(args)
             .current_dir(&self.root)
             .env("RUSTUP_TOOLCHAIN", toolchain())
-            .env(
-                "CARGO_TARGET_DIR",
-                self.output.join(format!("target-{}", self.stage)),
-            )
+            .env("CARGO_TARGET_DIR", target.unwrap_or(&stage_target))
             .env("RUSTC_WRAPPER", &self.driver)
             .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env_remove("RUSTC")
@@ -1092,10 +1247,10 @@ impl Runner {
             .env_remove("RU_CRATE_NAME")
             .env_remove("RU_TRACE_FILE")
             .stdout(Stdio::from(File::create(
-                self.output.join(format!("{label}.stdout")),
+                output.join(format!("{label}.stdout")),
             )?))
             .stderr(Stdio::from(File::create(
-                self.output.join(format!("{label}.stderr")),
+                output.join(format!("{label}.stderr")),
             )?));
         for (key, value) in env {
             command.env(key, value);
@@ -1115,7 +1270,7 @@ impl Runner {
             if let Some(status) = child.try_wait()? {
                 return Ok(status);
             }
-            if started.elapsed() >= self.timeout {
+            if started.elapsed() >= timeout {
                 #[cfg(unix)]
                 unsafe {
                     unsafe extern "C" {
@@ -1126,10 +1281,7 @@ impl Runner {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(StageError::Timeout(format!(
-                    "{label} exceeded its process timeout; run retained at {}",
-                    self.output.display()
-                )));
+                return Err(timeout_error());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
