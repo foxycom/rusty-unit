@@ -165,6 +165,54 @@ pub fn decode(input: i32) -> i32 {
 }
 
 #[test]
+fn cli_uses_selected_features_during_analysis_execution_and_replay() {
+    let fixture = Fixture::new(
+        r#"
+#[cfg(any(feature = "fallback", not(all(feature = "decode", feature = "extra"))))]
+compile_error!("Cargo did not preserve the requested feature set");
+
+#[cfg(feature = "decode")]
+pub fn decode(input: i32) -> i32 { input }
+"#,
+    );
+    let input = fixture.0.join("input");
+    let manifest = input.join("Cargo.toml");
+    let mut cargo_toml = fs::read_to_string(&manifest).unwrap();
+    cargo_toml.push_str(
+        "\n[features]\ndefault = [\"fallback\"]\nfallback = []\ndecode = []\nextra = []\n",
+    );
+    fs::write(manifest, cargo_toml).unwrap();
+    let output = fixture.0.join("selected");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+        .args(["search", "--crate"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .args([
+            "--no-default-features",
+            "--features",
+            "decode,extra",
+            "--samples",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("dependencies.stdout")).unwrap()).unwrap();
+    assert_eq!(
+        metadata["resolve"]["nodes"][0]["features"],
+        serde_json::json!(["decode", "extra"])
+    );
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("rusty_tests::case_1 ... ok"));
+}
+
+#[test]
 fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
     use rusty_unit_core::associated::MethodSignatures;
     use rusty_unit_core::test_case::{Signatures, Structs, TestCase};

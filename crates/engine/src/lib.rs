@@ -34,6 +34,12 @@ pub struct Config {
     pub timeout_seconds: u64,
 }
 
+#[derive(Default)]
+pub struct CargoFeatures {
+    pub features: Option<String>,
+    pub no_default_features: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Algorithm {
     #[default]
@@ -192,6 +198,14 @@ pub fn search(config: Config) -> Result<Summary> {
 }
 
 pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Summary> {
+    search_with_cargo_features(config, algorithm, CargoFeatures::default())
+}
+
+pub fn search_with_cargo_features(
+    config: Config,
+    algorithm: Algorithm,
+    cargo_features: CargoFeatures,
+) -> Result<Summary> {
     if !(1..=10000).contains(&config.samples) || !(1..=3600).contains(&config.timeout_seconds) {
         return Err("samples must be 1..10000 and timeout-seconds 1..3600".into());
     }
@@ -224,6 +238,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         root: work.clone(),
         output: output.clone(),
         driver,
+        cargo_features,
         timeout: Duration::from_secs(config.timeout_seconds),
         stage: 0,
     };
@@ -310,7 +325,10 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     if !work.join("Cargo.lock").exists() {
         runner.run("lockfile", &["generate-lockfile", "--offline"], &[])?;
     }
-    if !dependencies.is_empty() {
+    if !dependencies.is_empty()
+        || runner.cargo_features.features.is_some()
+        || runner.cargo_features.no_default_features
+    {
         // Check the resolved graph too: a registry declaration can be overridden
         // by a patch pointing outside the copy.
         runner.run(
@@ -1282,6 +1300,7 @@ struct Runner {
     root: PathBuf,
     output: PathBuf,
     driver: PathBuf,
+    cargo_features: CargoFeatures,
     timeout: Duration,
     stage: usize,
 }
@@ -1357,8 +1376,20 @@ impl Runner {
         self.stage += 1;
         let stage_target = self.output.join(format!("target-{}", self.stage));
         let mut command = Command::new("cargo");
+        let (subcommand, arguments) = args.split_first().expect("Cargo subcommand required");
+        command.arg(subcommand);
+        if matches!(*subcommand, "check" | "test")
+            || (*subcommand == "metadata" && !arguments.contains(&"--no-deps"))
+        {
+            if self.cargo_features.no_default_features {
+                command.arg("--no-default-features");
+            }
+            if let Some(features) = &self.cargo_features.features {
+                command.args(["--features", features]);
+            }
+        }
         command
-            .args(args)
+            .args(arguments)
             .current_dir(&self.root)
             .env("RUSTUP_TOOLCHAIN", toolchain())
             .env("CARGO_TARGET_DIR", target.unwrap_or(&stage_target))

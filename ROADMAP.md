@@ -377,14 +377,14 @@ reference components as their rules are captured by modern tests; see `legacy/RE
 ## Using RustyUnit on other crates
 
 The CLI can analyze, generate and replay tests for a local standalone library
-with supported signatures, cached registry dependencies and default Cargo
-features. It reuses the copied lockfile for analysis, execution and replay
+with supported signatures, cached registry dependencies and explicitly selectable
+Cargo features. It reuses the copied lockfile for analysis, execution and replay
 without updating it. Driver-only HIR/MIR export can be used separately from
 generation. For broader use, prioritize:
 
-1. Select the Cargo package/library and feature set explicitly. Registry
-   dependencies for standalone libraries are covered; extend to workspace
-   members and local path dependencies next.
+1. Select the Cargo package/library explicitly in a workspace. Registry
+   dependencies and feature selection for standalone libraries are covered;
+   extend to workspace members and local path dependencies next.
 2. Expand callable discovery and typed inputs against a real target crate.
    Report which APIs were skipped and why before expanding generation policy.
 3. Make verified test modules easy to import into the original crate. Keep
@@ -415,6 +415,15 @@ exposed a callable eligible for the current generator. `lsd 1.2.0` is blocked by
 its primary build script, and `tight 1.0.1` has no library target. The registry
 returned 404 for `toycrate`; keep the local fixture. A registry-backed
 integration test verifies generation and replay without lockfile changes.
+
+Explicit feature selection was also tried on the same releases:
+`gamie --features connect_four,tictactoe`,
+`quick-xml --features serialize`, and `time --features parsing,formatting`.
+Cargo resolved the requested features and all three exported MIR. The latter
+two exported nine and six bodies respectively, up from six and three; none
+offered an eligible test target. For a first parser-focused slice, use
+`humantime` and add support for module-qualified callables, `&str` inputs, and
+ignored opaque `Result` returns.
 
 ## Deferred decision: serverless experiment storage
 

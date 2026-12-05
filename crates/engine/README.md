@@ -26,7 +26,11 @@ source crate; neither existing runs nor original source files are overwritten.
 ## Scope
 
 The engine supports one standalone Cargo package with a library target. It uses
-the package's default Cargo features and accepts registry dependencies already
+the package's default Cargo features unless you pass `--no-default-features`.
+Use `--features feature_a,feature_b` to enable features explicitly. Resolution,
+analysis, instrumented execution and replay all use the same feature flags;
+the resolved features are recorded in `dependencies.stdout` when you override
+defaults or specify features. The engine accepts registry dependencies already
 in the local Cargo cache. Prepare dependencies with `cargo fetch --locked` from
 the source package when it ships a lockfile; otherwise use `cargo fetch`.
 RustyUnit itself runs Cargo offline. It reuses the copied lockfile without
