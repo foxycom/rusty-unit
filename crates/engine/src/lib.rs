@@ -3,10 +3,13 @@
 mod crossover;
 mod dynamosa;
 mod evaluation;
+mod import;
 mod methods;
 mod mutation;
 mod seeding;
 mod selection;
+
+pub use import::preview_archive_import;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -149,6 +152,8 @@ pub struct Candidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_trip_decoder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_u8: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_variant: Option<String>,
@@ -173,6 +178,7 @@ impl Candidate {
     fn has_expectation(&self) -> bool {
         self.expected_result.is_some()
             || self.expected_text.is_some()
+            || self.round_trip_decoder.is_some()
             || self.has_enum_expectation()
     }
 
@@ -637,7 +643,17 @@ pub fn search_with_options(
         };
         signatures.insert(name.into(), Signature { parameters, output });
     }
+    let round_trip_decoders: BTreeSet<_> = corpus
+        .values()
+        .flatten()
+        .filter_map(seeding::ParserInput::round_trip_decoder)
+        .collect();
+    let mut generic_trace_ids = BTreeSet::new();
     for name in &mir.string_targets {
+        let is_encoder = mir.cow_str_string_targets.contains(name);
+        if is_encoder && !corpus.contains_key(name) {
+            continue;
+        }
         let body = bodies.get(name.as_str()).ok_or("missing parser MIR body")?;
         if body.control_dependence.status != "complete"
             || !rusty_unit_core::test_case::valid_path(name)
@@ -658,15 +674,18 @@ pub fn search_with_options(
             return Err("analysis source is outside the crate copy".into());
         }
         let layout = vec![ValueType::Str];
-        let checked = corpus
-            .get(name)
-            .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::is_checked));
+        let checked = corpus.get(name).is_some_and(|inputs| {
+            inputs
+                .iter()
+                .any(|input| input.is_checked() && input.round_trip_decoder().is_none())
+        });
         let duration_checked = corpus
             .get(name)
             .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_duration));
-        let text_checked = corpus
-            .get(name)
-            .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_text));
+        let text_checked = round_trip_decoders.contains(name.as_str())
+            || corpus
+                .get(name)
+                .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_text));
         if duration_checked && !mir.duration_result_string_targets.contains(name) {
             return Err(format!(
                 "parser corpus target {name} must return Result<Duration, _> to check a duration"
@@ -682,11 +701,16 @@ pub fn search_with_options(
                 "parser corpus target {name} must return Result<Cow<str>, _> to check text"
             ));
         }
+        if is_encoder {
+            generic_trace_ids.insert(body.trace_id);
+        }
         signatures.insert(
             name.clone(),
             Signature {
                 parameters: layout.clone(),
-                output: if duration_checked {
+                output: if is_encoder {
+                    Output::CowStr
+                } else if duration_checked {
                     Output::ResultDuration
                 } else if text_checked {
                     Output::ResultCowStr
@@ -743,7 +767,6 @@ pub fn search_with_options(
         });
     }
     let mut generics = GenericSignatures::new();
-    let mut generic_trace_ids = BTreeSet::new();
     let mut generic_struct_keys = BTreeSet::new();
     if generic_path
         .try_exists()
@@ -966,6 +989,24 @@ pub fn search_with_options(
         };
         if inputs.is_empty() {
             return Err(format!("parser corpus target {name} has no inputs"));
+        }
+        for decoder in inputs
+            .iter()
+            .filter_map(seeding::ParserInput::round_trip_decoder)
+        {
+            if signatures[name].output != Output::CowStr {
+                return Err(format!(
+                    "round-trip encoder {name} must accept a string literal and return Cow<str>"
+                ));
+            }
+            if !signatures
+                .get(decoder)
+                .is_some_and(|signature| signature.output == Output::ResultCowStr)
+            {
+                return Err(format!(
+                    "round-trip decoder {decoder} must be a selected string target returning Result<Cow<str>, _>"
+                ));
+            }
         }
         let visits = config
             .samples
@@ -1242,6 +1283,14 @@ pub fn search_with_options(
                         &signatures,
                     )?
                 }
+                Some(seeding::ParserExpectation::RoundTrip { round_trip }) => {
+                    TestCase::from_text_round_trip(
+                        &target.name,
+                        round_trip,
+                        input.into(),
+                        &signatures,
+                    )?
+                }
                 None => TestCase::from_string_input(&target.name, input.into(), &signatures)?,
             };
             (program, Vec::new(), None)
@@ -1343,7 +1392,13 @@ pub fn search_with_options(
             id,
             program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
-        let call_sequence = if donor_id.is_some()
+        let round_trip_decoder = match parser_expectation {
+            Some(seeding::ParserExpectation::RoundTrip { round_trip }) => Some(round_trip.clone()),
+            _ => None,
+        };
+        let call_sequence = if let Some(decoder) = &round_trip_decoder {
+            vec![target.name.clone(), decoder.clone()]
+        } else if donor_id.is_some()
             || callable_seed.is_some()
             || (algorithm == Algorithm::StructuralMutation && !target.method_chain.is_empty())
         {
@@ -1365,7 +1420,7 @@ pub fn search_with_options(
         let (expected_result, expected_text) = match parser_expectation {
             Some(seeding::ParserExpectation::Result(value)) => (Some(*value), None),
             Some(seeding::ParserExpectation::Text { text }) => (None, Some(text.clone())),
-            None => (None, None),
+            _ => (None, None),
         };
         candidates.push(Candidate {
             id,
@@ -1374,6 +1429,7 @@ pub fn search_with_options(
             string_argument: string_argument.map(str::to_owned),
             expected_result,
             expected_text,
+            round_trip_decoder,
             expected_u8,
             expected_variant,
             source: target
@@ -1459,7 +1515,9 @@ pub fn search_with_options(
                         output.join("evaluations.json").display()
                     ));
                 }
-                let expected = if let Some(text) = &candidate.expected_text {
+                let expected = if let Some(decoder) = &candidate.round_trip_decoder {
+                    format!("round trip through {decoder}")
+                } else if let Some(text) = &candidate.expected_text {
                     format!("text {text:?}")
                 } else {
                     format!(
@@ -1588,6 +1646,7 @@ impl ProgramCatalogs<'_> {
                 (schema_version >= 9 || signature.output != Output::ResultStatus)
                     && (schema_version >= 10 || signature.output != Output::ResultDuration)
                     && (schema_version >= 12 || signature.output != Output::CheckableU8)
+                    && (schema_version >= 14 || signature.output != Output::CowStr)
                     && (schema_version >= 13
                         || !matches!(
                             signature.output,

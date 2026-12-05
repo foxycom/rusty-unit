@@ -175,6 +175,7 @@ mod tests {
             result_string_targets: BTreeSet::new(),
             duration_result_string_targets: BTreeSet::new(),
             cow_str_result_string_targets: BTreeSet::new(),
+            cow_str_string_targets: BTreeSet::new(),
             enum_targets: Default::default(),
             enum_method_targets: Default::default(),
         };

@@ -59,9 +59,50 @@ run() {
     ' > "$output/replay-report.json"
 }
 
-run quick-xml 0.42.0 48 2 --parser-corpus "$repo/experiments/quick-xml-expectations.json"
+verify_quick_xml_import() (
+    local archive="$run_root/quick-xml" scratch workspace
+    local generated destination argument
+    local replay=()
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/rusty-unit-import.XXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    workspace="$scratch/quick-xml"
+    cp -R "$crates_dir/quick-xml-0.42.0" "$workspace"
+    workspace=$(cd "$workspace" && pwd -P)
+    "$target/debug/rusty-unit" import-preview --archive "$archive" --crate "$workspace" > "$scratch/preview.json"
+    jq -e '(.modules | length > 0) and all(.modules[]; .existing_test_module == false)' \
+        "$scratch/preview.json" > /dev/null
+    jq -j '.modules[] | .generated, "\u0000", .destination, "\u0000"' \
+        "$scratch/preview.json" > "$scratch/mappings"
+    while IFS= read -r -d '' generated && IFS= read -r -d '' destination; do
+        printf '\n' >> "$destination"
+        cat "$generated" >> "$destination"
+        cmp "$destination" "$archive/crate/${destination#"$workspace/"}"
+    done < "$scratch/mappings"
+    jq -j '.replay[] | ., "\u0000"' "$scratch/preview.json" > "$scratch/replay"
+    while IFS= read -r -d '' argument; do
+        replay+=("$argument")
+    done < "$scratch/replay"
+    if ! (
+        cd "$workspace"
+        RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= CARGO_TARGET_DIR="$scratch/target" "${replay[@]}"
+    ) > "$archive/import-replay.stdout" 2> "$archive/import-replay.stderr"; then
+        printf 'Imported tests failed; inspect %s/import-replay.stderr and .stdout\n' "$archive" >&2
+        return 1
+    fi
+    awk '/^test .*rusty_tests::case_[0-9]+ \.\.\. ok$/ {
+        sub(/^.*rusty_tests::case_/, ""); sub(/ .*/, ""); print
+    }' "$archive/import-replay.stdout" | sort -n > "$scratch/replayed"
+    jq -r '.archive[].id' "$archive/summary.json" | sort -n > "$scratch/expected"
+    cmp "$scratch/expected" "$scratch/replayed"
+    cmp "$crates_dir/quick-xml-0.42.0/Cargo.lock" "$workspace/Cargo.lock"
+    jq '{package, version, replayed}' "$archive/replay-report.json" > "$run_root/import-replay.json"
+)
+
+run quick-xml 0.42.0 48 4 --parser-corpus "$repo/experiments/quick-xml-expectations.json"
 run time 0.3.55 48 6 --enum-method-checks "$repo/experiments/time-enum-method-checks.json"
 run humantime 2.4.0 96 0 --parser-corpus "$repo/experiments/humantime-corpus.json"
-jq -s '{schema_version: 2, runs: .}' \
+verify_quick_xml_import
+jq -s --slurpfile imported "$run_root/import-replay.json" \
+    '{schema_version: 2, runs: ., import_replay: $imported[0]}' \
     "$run_root"/{quick-xml,time,humantime}/replay-report.json > "$run_root/replay-report.json"
 printf 'Combined report: %s/replay-report.json\n' "$run_root"

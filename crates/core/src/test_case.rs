@@ -102,6 +102,8 @@ pub enum Output {
     ResultDuration,
     /// The compiler proved the success payload is the standard Cow<str>.
     ResultCowStr,
+    /// String-literal instantiation returning a standard Cow<str>.
+    CowStr,
     /// A compiler-verified u8 result that may be discarded or asserted, not bound.
     CheckableU8,
     /// Same unit enum as the single by-value receiver; may be asserted, not bound.
@@ -163,6 +165,11 @@ pub enum Statement {
         function: String,
         argument: ValueId,
         expected: String,
+    },
+    AssertTextRoundTrip {
+        encode: String,
+        decode: String,
+        argument: ValueId,
     },
     AssertU8 {
         function: String,
@@ -273,6 +280,24 @@ impl TestCase {
                 expected,
             },
             13,
+            signatures,
+        )
+    }
+
+    pub fn from_text_round_trip(
+        encode: &str,
+        decode: &str,
+        input: String,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        Self::string_program(
+            input,
+            Statement::AssertTextRoundTrip {
+                encode: encode.into(),
+                decode: decode.into(),
+                argument: ValueId(0),
+            },
+            14,
             signatures,
         )
     }
@@ -595,7 +620,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=13) {
+        if !matches!(self.schema_version, 1..=14) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -718,6 +743,30 @@ impl TestCase {
                         signature.output == Output::ResultCowStr && signature.parameters == [ValueType::Str]
                     }).ok_or_else(|| format!("statement {index}: {function} must accept a string and return Result<Cow<str>, _>"))?;
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
+                }
+                Statement::AssertTextRoundTrip {
+                    encode,
+                    decode,
+                    argument,
+                } => {
+                    if self.schema_version < 14 || !valid_path(encode) || !valid_path(decode) {
+                        return Err(format!(
+                            "statement {index}: text round trips require IR v14 and valid paths"
+                        ));
+                    }
+                    let encoder = signatures.get(encode).filter(|signature| {
+                        signature.output == Output::CowStr && signature.parameters == [ValueType::Str]
+                    }).ok_or_else(|| format!("statement {index}: {encode} must accept a string literal and return Cow<str>"))?;
+                    if !signatures.get(decode).is_some_and(|signature| {
+                        signature.output == Output::ResultCowStr
+                            && signature.parameters == [ValueType::Str]
+                    }) {
+                        return Err(format!(
+                            "statement {index}: {decode} must accept a string slice and return Result<Cow<str>, _>"
+                        ));
+                    }
+                    self.check_arguments(&mut ownership, encoder, &[*argument], structs, index)?;
                     None
                 }
                 Statement::AssertU8 {
@@ -964,6 +1013,9 @@ impl TestCase {
                 "statement {index}: a checkable u8 result requires IR v12"
             ));
         }
+        if signature.output == Output::CowStr && self.schema_version < 14 {
+            return Err(format!("statement {index}: a Cow encoder requires IR v14"));
+        }
         if matches!(
             signature.output,
             Output::CheckableEnum | Output::ResultCowStr
@@ -1125,6 +1177,16 @@ impl TestCase {
                     text.push_str(&format!(
                         "assert_eq!(crate::{function}(value_{}).ok().as_deref(), ::core::option::Option::Some({expected:?}), \"{function}: unexpected text result\");\n",
                         argument.0
+                    ));
+                }
+                Statement::AssertTextRoundTrip {
+                    encode,
+                    decode,
+                    argument,
+                } => {
+                    let input = argument.0;
+                    text.push_str(&format!(
+                        "assert_eq!(crate::{decode}(crate::{encode}(value_{input}).as_ref()).ok().as_deref(), ::core::option::Option::Some(value_{input}), \"{encode} -> {decode}: unexpected round-trip result\");\n"
                     ));
                 }
                 Statement::AssertU8 {
@@ -1300,6 +1362,7 @@ fn string_schema_version(function: &str, signatures: &Signatures, minimum: u32) 
     match signatures.get(function).map(|signature| &signature.output) {
         Some(Output::ResultDuration) => 10,
         Some(Output::ResultCowStr) => 13,
+        Some(Output::CowStr) => 14,
         _ => minimum,
     }
 }

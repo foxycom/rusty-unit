@@ -123,6 +123,7 @@ impl Statement {
             | Self::AssertEnum { function, .. }
             | Self::GenericCall { function, .. }
             | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
+            Self::AssertTextRoundTrip { encode, .. } => Some(Cow::Borrowed(encode)),
             Self::GenericAssociatedCall {
                 owner, function, ..
             } => Some(Cow::Owned(owner.method_path(function))),
@@ -146,6 +147,7 @@ impl Statement {
             | Self::EndScope
             | Self::AssertResult { .. }
             | Self::AssertText { .. }
+            | Self::AssertTextRoundTrip { .. }
             | Self::AssertU8 { .. }
             | Self::AssertEnum { .. } => None,
         }
@@ -174,9 +176,9 @@ impl Statement {
             | Self::AssertU8 { arguments, .. }
             | Self::AssertEnum { arguments, .. } => arguments.iter().any(|id| values.contains(id)),
             Self::Borrow { source, .. } => values.contains(source),
-            Self::AssertResult { argument, .. } | Self::AssertText { argument, .. } => {
-                values.contains(argument)
-            }
+            Self::AssertResult { argument, .. }
+            | Self::AssertText { argument, .. }
+            | Self::AssertTextRoundTrip { argument, .. } => values.contains(argument),
             Self::BeginScope
             | Self::EndScope
             | Self::Literal { .. }
@@ -194,9 +196,9 @@ impl Statement {
             Self::Literal { result, .. }
             | Self::StringLiteral { result, .. }
             | Self::EnumVariant { result, .. } => shift(result)?,
-            Self::AssertResult { argument, .. } | Self::AssertText { argument, .. } => {
-                shift(argument)?
-            }
+            Self::AssertResult { argument, .. }
+            | Self::AssertText { argument, .. }
+            | Self::AssertTextRoundTrip { argument, .. } => shift(argument)?,
             Self::AssertU8 { arguments, .. } | Self::AssertEnum { arguments, .. } => {
                 for id in arguments {
                     shift(id)?;

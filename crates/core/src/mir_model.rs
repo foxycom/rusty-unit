@@ -27,6 +27,9 @@ pub struct Analysis {
     /// String targets returning a standard Result with a standard Cow<str> payload.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cow_str_result_string_targets: BTreeSet<String>,
+    /// String-literal instantiations with a standard Cow<str> return.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cow_str_string_targets: BTreeSet<String>,
     /// Compiler-checked free functions taking a local unit enum and an i32.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub enum_targets: Signatures,

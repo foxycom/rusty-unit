@@ -213,6 +213,11 @@ fn check_item(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<DefId, String> {
     if tcx.generics_of(def_id).count() != 0 {
         return Err("generic items are not supported yet".into());
     }
+    check_module_parents(tcx, def_id)?;
+    Ok(def_id)
+}
+
+fn check_module_parents(tcx: TyCtxt<'_>, def_id: DefId) -> Result<(), String> {
     let mut parent = tcx.opt_parent(def_id);
     while let Some(def_id) = parent {
         if tcx.def_kind(def_id) != DefKind::Mod {
@@ -222,7 +227,7 @@ fn check_item(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<DefId, String> {
         }
         parent = tcx.opt_parent(def_id);
     }
-    Ok(def_id)
+    Ok(())
 }
 
 pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, String> {
@@ -254,6 +259,7 @@ pub(crate) enum StringReturn {
     Result,
     DurationResult,
     CowStrResult,
+    CowStr,
 }
 
 /// Native parser discovery does not need to represent a discarded return type
@@ -262,7 +268,9 @@ pub(crate) fn string_target(
     tcx: TyCtxt<'_>,
     item: &Item<'_>,
 ) -> Option<(String, String, StringReturn)> {
-    let (def_id, sig) = checked_function(tcx, item).ok()?;
+    let Ok((def_id, sig)) = checked_function(tcx, item) else {
+        return inferred_cow_string_target(tcx, item);
+    };
     let [argument] = sig.inputs() else {
         return None;
     };
@@ -282,10 +290,7 @@ pub(crate) fn string_target(
                 if tcx.is_diagnostic_item(Symbol::intern("Duration"), payload.did()))
             {
                 StringReturn::DurationResult
-            } else if matches!(args.type_at(0).kind(), TyKind::Adt(payload, payload_args)
-                if tcx.is_diagnostic_item(Symbol::intern("Cow"), payload.did())
-                    && payload_args.type_at(1) == tcx.types.str_)
-            {
+            } else if cow_str(tcx, args.type_at(0)) {
                 StringReturn::CowStrResult
             } else {
                 StringReturn::Result
@@ -297,6 +302,72 @@ pub(crate) fn string_target(
         tcx.def_path_str(def_id),
         source_path(tcx, item.span).ok()?,
         output,
+    ))
+}
+
+fn cow_str<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    matches!(ty.kind(), TyKind::Adt(def, args)
+        if tcx.is_diagnostic_item(Symbol::intern("Cow"), def.did())
+            && args.type_at(1) == tcx.types.str_)
+}
+
+/// Check the one literal-backed instantiation of `fn<'a>(impl Into<Cow<'a, str>>) -> Cow<'a, str>`.
+fn inferred_cow_string_target(
+    tcx: TyCtxt<'_>,
+    item: &Item<'_>,
+) -> Option<(String, String, StringReturn)> {
+    let ItemKind::Fn { sig, .. } = item.kind else {
+        return None;
+    };
+    let id = item.owner_id.def_id.to_def_id();
+    if item.span.from_expansion()
+        || sig.header.is_unsafe()
+        || sig.header.is_async()
+        || !tcx.visibility(id).is_public()
+        || check_module_parents(tcx, id).is_err()
+        || !accessible_from_root(tcx, id)
+    {
+        return None;
+    }
+    let generics = tcx.generics_of(id);
+    let [lifetime, parameter] = generics.own_params.as_slice() else {
+        return None;
+    };
+    if generics.parent_count != 0
+        || !matches!(lifetime.kind, ty::GenericParamDefKind::Lifetime)
+        || !matches!(
+            parameter.kind,
+            ty::GenericParamDefKind::Type {
+                synthetic: true,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let sig = tcx.fn_sig(id).instantiate_identity().skip_binder();
+    let [input] = sig.inputs() else { return None };
+    let output = sig.output();
+    if sig.abi() != rustc_abi::ExternAbi::Rust
+        || sig.c_variadic()
+        || !matches!(input.kind(), TyKind::Param(param) if param.index == parameter.index)
+        || !cow_str(tcx, output)
+        || !tcx.clauses_of(id).clauses.iter().any(|(clause, _)| {
+            matches!(clause.kind().skip_binder(), ty::ClauseKind::Trait(pred)
+                if tcx.is_diagnostic_item(Symbol::intern("Into"), pred.trait_ref.def_id)
+                    && pred.self_ty() == *input && pred.trait_ref.args.type_at(1) == output)
+        })
+    {
+        return None;
+    }
+    let region = tcx.lifetimes.re_static;
+    let literal = Ty::new_imm_ref(tcx, region, tcx.types.str_);
+    let args = tcx.mk_args(&[region.into(), literal.into()]);
+    crate::generic::prove_bounds(tcx, id, args).ok()?;
+    Some((
+        tcx.def_path_str(id),
+        source_path(tcx, item.span).ok()?,
+        StringReturn::CowStr,
     ))
 }
 

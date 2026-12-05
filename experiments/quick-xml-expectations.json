@@ -1,4 +1,8 @@
 {
+  "escape::escape": [
+    { "input": "a < b & \"é\"\r", "expect": { "round_trip": "escape::unescape" } },
+    { "input": "&lt; ist Text", "expect": { "round_trip": "escape::unescape" } }
+  ],
   "escape::unescape": [
     { "input": "a &amp; b", "expect": { "text": "a & b" } },
     { "input": "&not_an_xml_entity;", "expect": "err" },

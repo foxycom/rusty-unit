@@ -273,6 +273,101 @@ pub fn bytes(input: &str) -> Result<Cow<'_, [u8]>, ()> { Ok(Cow::Borrowed(input.
 }
 
 #[test]
+fn generic_encoder_round_trip_replays_and_produces_read_only_import_preview() {
+    let source = r#"
+use std::borrow::Cow;
+pub fn encode<'a>(input: impl Into<Cow<'a, str>>) -> Cow<'a, str> {
+    Cow::Owned(input.into().replace('&', "&amp;"))
+}
+pub fn decode(input: &str) -> Result<Cow<'_, str>, ()> {
+    Ok(Cow::Owned(input.replace("&amp;", "&")))
+}
+pub fn wrong(_: &str) -> Result<Cow<'_, str>, ()> { Ok(Cow::Borrowed("")) }
+"#;
+    let fixture = Fixture::new(source);
+    let corpus = fixture.0.join("round-trip.json");
+    let run = |run_name, decoder| {
+        fs::write(
+            &corpus,
+            serde_json::to_vec(&serde_json::json!({"encode": [
+                {"input": "a & b", "expect": {"round_trip": decoder}}
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut config = fixture.config(run_name);
+        config.samples = 9;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::DynaMosa,
+            rusty_unit_engine::SearchOptions {
+                parser_corpus: Some(corpus.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let summary = run("correct-round-trip", "decode").unwrap();
+    assert_eq!(summary.schema_version, 14);
+    let check = summary
+        .archive
+        .iter()
+        .find(|case| case.round_trip_decoder.is_some())
+        .unwrap();
+    assert_eq!(check.call_sequence, ["encode", "decode"]);
+    let archive = fixture.0.join("correct-round-trip");
+    let replay = fs::read_to_string(archive.join("verification.stdout")).unwrap();
+    assert!(replay.contains(&format!("rusty_tests::case_{} ... ok", check.id)));
+    let generated = fs::read_to_string(archive.join("generated-tests/src/lib.rs")).unwrap();
+    assert!(generated.contains("crate::decode(crate::encode("));
+
+    let preview = |archive: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+            .arg("import-preview")
+            .arg("--archive")
+            .arg(archive)
+            .arg("--crate")
+            .arg(fixture.0.join("input"))
+            .output()
+            .unwrap()
+    };
+    let preview_result = preview(&archive);
+    assert!(
+        preview_result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview_result.stderr)
+    );
+    let preview_json: serde_json::Value = serde_json::from_slice(&preview_result.stdout).unwrap();
+    let input = fixture.0.join("input/src/lib.rs");
+    assert_eq!(
+        preview_json["modules"][0]["destination"],
+        serde_json::json!(input.canonicalize().unwrap())
+    );
+    assert_eq!(preview_json["modules"][0]["behavior_checks"], 1);
+    assert_eq!(preview_json["modules"][0]["existing_test_module"], false);
+    assert_eq!(preview_json["replay"][0], "cargo");
+    assert_eq!(fs::read_to_string(input).unwrap(), source);
+
+    let manifest = archive.join("archive-import.json");
+    let mut invalid: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    invalid["modules"] =
+        serde_json::json!({"../src/lib.rs": {"behavior_checks": [1], "coverage_only": []}});
+    fs::write(&manifest, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    let rejected = preview(&archive);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("workspace-relative"));
+
+    let error = run("wrong-round-trip", "wrong").unwrap_err();
+    assert!(error.contains("round trip through wrong"), "{error}");
+    assert!(
+        !fixture
+            .0
+            .join("wrong-round-trip/archive-import.json")
+            .exists()
+    );
+}
+
+#[test]
 fn parser_duration_checks_compare_exact_payloads_and_require_the_standard_type() {
     let fixture = Fixture::new(
         r#"

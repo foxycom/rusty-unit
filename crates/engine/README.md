@@ -136,6 +136,24 @@ to check the entire success payload (IR v13). This works with both borrowed
 and owned text and fails on `Err` as well as on unexpected text. Byte slices,
 other success types and custom lookalikes are not accepted as text targets.
 
+For an explicit string round trip, use an encoder path as a corpus key:
+
+```json
+{
+  "escape::escape": [
+    { "input": "a < b & é", "expect": { "round_trip": "escape::unescape" } }
+  ]
+}
+```
+
+IR v14 supports a narrow encoder signature: a public safe function taking
+`impl Into<Cow<'a, str>>` and returning that standard `Cow<'a, str>`. The
+driver checks the bounds for an inferred string-literal input; the engine
+selects these generic encoders only when named in the corpus. The decoder
+must be a selected `&str -> Result<Cow<'_, str>, _>` target. The generated
+test checks that the decoded text equals the original input. The property is
+user-supplied; the engine does not infer that arbitrary functions are inverses.
+
 ### Exact enum-method checks
 
 Pass `--enum-method-checks PATH` to pin a named receiver variant and any integer
@@ -322,7 +340,8 @@ graphs remain outside dynamic activation.
   IR v6, associated calls on generic owners use IR v7, and string literals use
   IR v8. Explicit parser variant and duration checks use IR v9 and v10;
   fieldless enum variants use IR v11, checkable `u8` methods use IR v12,
-  and exact text and enum transitions use IR v13.
+  exact text and enum transitions use IR v13, and explicit text round trips
+  and literal-backed Cow encoders use IR v14.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -341,13 +360,24 @@ graphs remain outside dynamic activation.
 
 ### Importing a verified archive
 
-Review the modules listed in `archive-import.json`. For each key in `modules`,
-append the corresponding file from `generated-tests/` to that source file
-in your workspace, with a separating newline. Do not copy it over the source
-file or put it under Cargo's integration test directory: the generated unit
-tests can rely on the original module's visibility context. If importing
-again, replace the prior generated module rather than adding a second
-`rusty_tests`. The engine never edits the input workspace.
+Preview the file mappings without writing or starting Cargo:
+
+```sh
+rusty-unit import-preview --archive /path/to/run --crate /path/to/workspace
+```
+
+The JSON output lists each generated module and destination, counts behavior
+checks and coverage cases, flags an existing `rusty_tests` module, and gives
+the replay command as an argument list. Missing files and paths resolving
+outside the archive or destination workspace are rejected. The preview does
+not verify that a destination workspace is at the original revision.
+
+After review, append each generated file to its destination in the workspace,
+with a separating newline. Do not replace the source file or put the module
+under Cargo's integration test directory: the generated unit tests can rely
+on the original module's visibility context. If importing again, replace
+the prior generated module rather than adding a second one. The engine
+never edits the input workspace.
 
 From the original workspace root, use the toolchain, package and feature options
 recorded in the manifest to replay with no compiler wrapper:

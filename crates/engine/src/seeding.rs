@@ -63,6 +63,7 @@ pub(super) struct CheckedInput {
 pub(super) enum ParserExpectation {
     Result(ResultExpectation),
     Text { text: String },
+    RoundTrip { round_trip: String },
 }
 
 impl ParserInput {
@@ -88,6 +89,16 @@ impl ParserInput {
                 ..
             })
         )
+    }
+
+    pub(super) fn round_trip_decoder(&self) -> Option<&str> {
+        match self {
+            Self::Checked(CheckedInput {
+                expect: ParserExpectation::RoundTrip { round_trip },
+                ..
+            }) => Some(round_trip),
+            _ => None,
+        }
     }
 
     fn case(&self) -> (&str, Option<&ParserExpectation>) {

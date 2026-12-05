@@ -502,12 +502,20 @@ coverage is reported, not used as a CI threshold.
 
 | Release | Normal-flow blocks in selected bodies | Uninstrumented replay |
 | --- | ---: | ---: |
-| Quick-XML 0.42.0 | 41/53 | 7 passed |
+| Quick-XML 0.42.0 | 47/55 | 7 passed |
 | Time 0.3.55 | 41/56 | 30 passed |
 | Humantime 2.4.0 | 171/179 | 28 passed |
 
-The [Quick-XML checks](experiments/quick-xml-expectations.json) now assert that
+The [Quick-XML checks](experiments/quick-xml-expectations.json) assert that
 `unescape("a &amp; b")` returns the exact text `a & b`, not just `Ok`.
+They also check that `unescape(escape(s))` returns `s` for two explicit inputs.
+IR v14 records the round trip, using the compiler-checked string-literal
+instantiation of the generic encoder.
+The runner previews the verified archive against a fresh Quick-XML copy,
+appends the mapped test modules there, and requires the same archive IDs to
+pass with no compiler wrapper. The combined report records this import replay
+separately.
+
 The [Time checks](experiments/time-enum-method-checks.json) keep the two
 February assertions and also pin `Month::next(December)` to January and
 `Month::previous(January)` to December, plus the Sunday → Monday and

@@ -1,17 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use rusty_unit_engine::{Algorithm, Config, SearchOptions, search_with_options};
+use rusty_unit_engine::{
+    Algorithm, Config, SearchOptions, preview_archive_import, search_with_options,
+};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] {
         println!(
-            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--enum-sampling distinct|random] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\n\nDefault algorithm: random-search. The default enum policy tries each variant before repeating.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
+            "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--enum-sampling distinct|random] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\nrusty-unit import-preview --archive RUN_DIRECTORY --crate PATH\n\nDefault algorithm: random-search. The default enum policy tries each variant before repeating.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
         return ExitCode::SUCCESS;
     }
     let result = (|| {
+        if args[0] == "import-preview" {
+            return import_preview(&args[1..]);
+        }
         if args[0] != "search" {
             return Err("invalid arguments; use --help".into());
         }
@@ -89,4 +94,22 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn import_preview(args: &[String]) -> Result<(), String> {
+    let usage = "expected import-preview --archive RUN_DIRECTORY --crate PATH";
+    let [first, first_value, second, second_value] = args else {
+        return Err(usage.into());
+    };
+    let (archive, workspace) = match (first.as_str(), second.as_str()) {
+        ("--archive", "--crate") => (first_value, second_value),
+        ("--crate", "--archive") => (second_value, first_value),
+        _ => return Err(usage.into()),
+    };
+    let preview = preview_archive_import(Path::new(archive), Path::new(workspace))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&preview).map_err(|error| error.to_string())?
+    );
+    Ok(())
 }
