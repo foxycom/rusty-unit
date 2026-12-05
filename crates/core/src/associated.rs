@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::test_case::Signature;
+use crate::test_case::{Signature, ValueType};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +21,15 @@ pub struct MethodSignature {
     pub owner: String,
     pub receiver: ReceiverMode,
     pub signature: Signature,
+}
+
+impl MethodSignature {
+    pub fn has_reference_parameters(&self) -> bool {
+        self.signature
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty, ValueType::Reference { .. }))
+    }
 }
 
 pub type MethodSignatures = BTreeMap<String, MethodSignature>;

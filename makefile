@@ -3,7 +3,7 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
@@ -27,6 +27,12 @@ method-example: engine
 	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/method-example.XXXXXX") && \
 	./compiler/driver/target/debug/rusty-unit search \
 		--crate crates/engine/examples/methods --output "$$run_root/result" --seed 42 --samples 64 && \
+	printf 'Result: %s\n' "$$run_root/result/summary.json"
+
+borrow-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/borrow-example.XXXXXX") && \
+	./compiler/driver/target/debug/rusty-unit search \
+		--crate crates/engine/examples/borrows --output "$$run_root/result" --seed 42 --samples 64 && \
 	printf 'Result: %s\n' "$$run_root/result/summary.json"
 
 test-driver: driver

@@ -33,6 +33,8 @@ fn associated_catalog_is_opt_in_and_describes_only_supported_inherent_calls() {
         ("private", "not public"),
         ("escapes", "unsupported return type"),
         ("takes_ref", "unsupported parameter type"),
+        ("static_argument", "unsupported parameter type"),
+        ("static_receiver", "unsupported receiver type"),
         ("boxed", "unsupported receiver type"),
         ("generic", "generic methods and impls"),
         ("generic_impl", "generic methods and impls"),
@@ -51,9 +53,27 @@ fn associated_catalog_is_opt_in_and_describes_only_supported_inherent_calls() {
     }
     let bytes = fs::read(&path).unwrap();
     let catalog: Catalog = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(catalog.schema_version, 1);
+    assert_eq!(catalog.schema_version, 2);
     assert_eq!(catalog.name, "associated_fixture");
     let expected = [
+        (
+            "Point::compare",
+            ReceiverMode::Shared,
+            vec![ValueType::Reference {
+                owner: "Point".into(),
+                mutable: false,
+            }],
+            Output::Value(ValueType::Bool),
+        ),
+        (
+            "Point::copy_from",
+            ReceiverMode::Mutable,
+            vec![ValueType::Reference {
+                owner: "Point".into(),
+                mutable: true,
+            }],
+            Output::Unit,
+        ),
         (
             "Point::finish",
             ReceiverMode::Owned,

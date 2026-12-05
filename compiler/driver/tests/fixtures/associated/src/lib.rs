@@ -25,8 +25,22 @@ impl Point {
         &self.x
     }
 
-    pub fn takes_ref(x: &Point) -> i32 {
-        x.x
+    pub fn compare(&self, other: &Self) -> bool {
+        self.x == other.x
+    }
+
+    pub fn copy_from(&mut self, other: &mut Self) {
+        self.x = other.x;
+    }
+
+    pub fn takes_ref(x: &i32) -> i32 {
+        *x
+    }
+
+    pub fn static_argument(_: &'static Self) {}
+
+    pub fn static_receiver(&'static self) {
+        let _ = self;
     }
 
     pub fn boxed(self: Box<Self>) -> i32 {

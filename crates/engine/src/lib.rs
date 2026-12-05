@@ -363,10 +363,13 @@ pub fn search(config: Config) -> Result<Summary> {
         .map_err(|error| error.to_string())?
     {
         let catalog: Catalog = read_json(&methods_path)?;
-        if catalog.schema_version != SCHEMA_VERSION || catalog.name != crate_name {
+        if !(1..=SCHEMA_VERSION).contains(&catalog.schema_version) || catalog.name != crate_name {
             return Err("incompatible associated-call catalog".into());
         }
         for method in catalog.methods {
+            if catalog.schema_version == 1 && method.call.has_reference_parameters() {
+                return Err("reference parameters require associated-call catalog v2".into());
+            }
             let source = Path::new(&method.src_file_path).canonicalize().ok();
             if !method.is_public
                 || !structs.contains_key(&method.call.owner)
@@ -392,7 +395,9 @@ pub fn search(config: Config) -> Result<Summary> {
         };
         let layout = chain
             .iter()
-            .flat_map(|call| methods[call].signature.parameters.clone())
+            .flat_map(|call| &methods[call].signature.parameters)
+            .filter(|ty| matches!(ty, ValueType::I32 | ValueType::Bool))
+            .cloned()
             .collect();
         functions.push(Callable {
             name: chain[0].clone(),
@@ -462,7 +467,7 @@ pub fn search(config: Config) -> Result<Summary> {
         })
         .collect();
     let uses_methods = candidates.iter().any(|case| !case.call_sequence.is_empty());
-    let schema_version = if uses_methods { 3 } else { 2 };
+    let mut schema_version = 2;
     let mut programs = Vec::with_capacity(candidates.len());
     let mut rendered = BTreeMap::new();
     for case in &candidates {
@@ -471,6 +476,7 @@ pub fn search(config: Config) -> Result<Summary> {
         } else {
             methods::program(&case.call_sequence, &case.arguments, &methods)?
         };
+        schema_version = schema_version.max(program.schema_version);
         rendered.insert(
             case.id,
             program.render_with_methods(&signatures, &structs, &methods)?,
@@ -482,7 +488,11 @@ pub fn search(config: Config) -> Result<Summary> {
         "cases": programs
     });
     if uses_methods {
-        ir["methods"] = json!(methods);
+        let compatible: BTreeMap<_, _> = methods
+            .iter()
+            .filter(|(_, method)| schema_version >= 4 || !method.has_reference_parameters())
+            .collect();
+        ir["methods"] = json!(compatible);
     }
     fs::write(
         output.join("test-cases.json"),

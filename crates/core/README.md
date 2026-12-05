@@ -30,9 +30,14 @@ before rendering Rust. IR v2 adds named struct construction and conservative
 non-Copy move tracking: fields are type-checked and consumed struct values cannot
 be reused. IR v3 adds associated calls with explicit receiver IDs and a catalog
 distinguishing static, owned, shared and mutable calls. A shared or mutable
-receiver is borrowed only for the call; an owned receiver is consumed. IR v1
-and v2 programs still validate and render as before. General references and
-generics are not represented. Unknown free-function return types can only be
-discarded, never bound under a fabricated scalar type.
+receiver is borrowed only for the call; an owned receiver is consumed. IR v4
+adds explicit scopes, borrow bindings, and shared/mutable reference arguments.
+A borrow identifies its source, either an owned struct or a live reference for
+a reborrow. The validator conservatively keeps loans live until the declaring
+scope ends, checks for conflicting aliases and moves, and prevents bindings
+from escaping their scope. It does not implement Rust's more permissive
+last-use analysis. IR v1–v3 programs still validate and render as before.
+Reference returns, reference fields and generics are not represented. Unknown
+free-function return types can only be discarded, never bound as a scalar.
 
 This does not change the existing HIR/MIR contracts or experiment storage.

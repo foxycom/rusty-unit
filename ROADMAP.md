@@ -23,8 +23,8 @@ Target architecture:
 
 The engine has a restricted batch random-search baseline for crate-root free
 functions with i32 or supported public struct parameters and bounded inherent
-method sequences. It is not a DynaMOSA implementation or a complete replacement
-for the old generator's typed test-case model.
+method sequences with scoped borrows. It is not a DynaMOSA implementation or a
+complete replacement for the old generator's typed test-case model.
 
 ## Compiler pipeline
 
@@ -48,7 +48,7 @@ for the old generator's typed test-case model.
 - [x] Typed test-case IR v1: scalar literals, value IDs, signatures, calls, result binding, validation and engine lowering.
 - [x] Named struct construction and one-time by-value use in the typed IR and engine (public root structs, i32/bool fields).
 - [x] Associated functions and methods with explicit receiver metadata for the supported subset.
-- [ ] Shared/mutable references, moves, scopes and ownership-aware generation.
+- [x] Shared/mutable references, moves, lexical scopes and reborrows in bounded inherent method sequences.
 - [ ] Generic instantiation and trait-bound handling.
 - [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
 
@@ -56,15 +56,14 @@ for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: export, validation and real execution of bounded
-inherent method sequences (2a–2c). Resume with milestone 3, starting with
-explicit shared-reference provenance rather than generalizing all lifetimes
-and ownership rules at once. The primitive demo still
+Last completed milestone: shared/mutable reference arguments and scoped
+reborrows in bounded inherent method sequences (3a–3c). Resume with milestone 4:
+one concrete instantiation of a generic free function. The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. The method demo is available via
-`make method-example`.
+test count for future milestones. The method and borrow demos are available via
+`make method-example` and `make borrow-example`.
 
 For every implementation slice:
 
@@ -151,23 +150,26 @@ mutation and rerun the archive without instrumentation.
 - Completion gate: the advertised constructor/read/update sequence is actually
   generated, executed, measured and archived. Only then mark milestone 2 complete.
 
-### 3. References and ownership
+### 3. References and ownership — implemented bounded milestone
 
-Model borrow provenance and lifetimes/scopes explicitly; scalar Copy behavior
-must not be applied to arbitrary structs. Acceptance fixtures include valid
-shared borrows, a mutable borrow after shared uses end, consuming a value, and
-rejected overlapping mutable/shared borrows and use-after-move. Compare those
-fixtures against rustc; the IR validator is not a replacement Rust borrow checker.
+- **3a — Shared reference arguments.** Export short-lived `&Self` parameters
+  from inherent methods, recording the source value for each generated loan.
+  The engine compiles and measures a shared comparison on two instances.
+- **3b — Exclusive mutable reference arguments.** Export `&mut Self`, reject
+  overlapping accesses, and verify a mutation after the shared scope ends.
+- **3c — Stored references and reborrows.** IR v4 carries lexical scopes and
+  source bindings. Nested scopes can borrow again from a stored reference;
+  leaving a scope releases its loans. The real search fixture observes state
+  changes and the archive passes without instrumentation. IR tests and rustc
+  counterexamples cover conflicting accesses, out-of-scope references and use
+  after move.
 
-Subdivide into shared references, exclusive mutable references, and then stored
-references/reborrows. Track the owning value, access mode, active uses and end of
-scope; reject dangling references and access after an owner has been moved.
-Obtain Copy/Clone facts from the compiler before relaxing the current conservative
-non-Copy treatment of structs. Do not assume every Copy type is freely mutable.
-Acceptance includes shared reads, mutation after shared uses end, overlapping
-mutable/shared access rejected, and an owner that outlives every generated borrow.
-Keep zero-copy/reference-return chains unsupported until their provenance and
-lifetime constraints can be validated and tested explicitly.
+Scopes are conservative: borrowing lasts until the declaring scope ends, not
+the last use, and references are not allowed to escape or appear as method
+results. The IR validator is not a replacement for rustc's borrow checker.
+Structs remain non-Copy in the IR until compiler facts support relaxing that
+rule. Reference-return chains and generic lifetime relationships remain out
+of scope.
 
 ### 4. Generics and traits
 
@@ -211,6 +213,8 @@ references, not an alternate supported application.
   rules in modern fixtures before pruning the corresponding legacy callable,
   statement, variable and type-helper references. Check whether a retained
   reference still needs that source to explain a later generic/operator case.
+  Keep the legacy reference/variable helpers for now: the Java mutation and
+  seeding references still depend on them, and those operators are not ported.
 - After generics/traits and instrumentation parity for the intended subset: remove
   the old compiler source reference if no remaining acceptance case depends on it.
 - After typed IR, mutation/crossover, seeding and DynaMOSA fixtures: remove the
@@ -227,6 +231,8 @@ references, not an alternate supported application.
   field checking, Copy scalars and conservative struct moves.
 - `crates/core/tests/associated_case.rs`: static, shared, mutable and owned
   receiver checking, Rust rendering and invalid method calls.
+- `crates/core/tests/borrow_case.rs`: lexical loan tracking, reborrows and
+  invalid ownership transitions.
 - `crates/engine/tests/search.rs`: real Cargo execution, original-source integrity,
   seeded reproducibility, failed-test exclusion, process-group timeout, IR output,
   archive verification and compiler rejection of non-Copy reuse.
@@ -234,7 +240,7 @@ references, not an alternate supported application.
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
   The focused associated-call fixture and checks are in a separate smoke module.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
-  Re-run the primitive, struct and method CLI examples when generation/execution
+  Re-run the primitive, struct, method and borrow CLI examples when generation/execution
   changes. Never equate a pure serialization snapshot with a
   successful generated-code compilation and instrumented execution.
 
@@ -243,8 +249,8 @@ references, not an alternate supported application.
 Integer match-arm distances and richer CFG fitness remain independent compiler
 tasks. Automatic assertion/oracle inference is not part of the current milestones.
 The engine constructs supported structs for single SUT calls and can generate a
-bounded inherent method sequence. It does not synthesize arbitrary method/borrow
-chains. IR support for scalar
+bounded inherent method sequence with scoped borrows. It does not synthesize
+arbitrary method/borrow chains. IR support for scalar
 result chains remains a foundation rather than a general search policy. The derived
 `test-cases.json` is versioned separately from existing HIR/MIR/summary formats.
 

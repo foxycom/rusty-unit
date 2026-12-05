@@ -143,15 +143,19 @@ target crate. The catalog can be generated with or without the legacy HIR
 outputs; their formats do not change. As with those outputs, dependencies and
 test harnesses are not exported.
 
-The separate catalog uses `schema_version: 1` and records the crate name and
-methods sorted by crate-relative path (e.g. `Point::update`). Each entry
+The separate catalog records the crate name and methods sorted by
+crate-relative path (e.g. `Point::update`). Each entry
 includes the owner, source file, visibility, receiver mode (`static`, `owned`,
 `shared`, or `mutable`), and typed signature excluding the receiver.
 Public, non-generic crate-root named structs with public i32/bool fields and
 their inherent impls in the same file are supported. Calls must be public, safe
-and synchronous, with i32/bool arguments and unit, scalar, or owned `Self` returns.
-Unsupported methods, including trait impls, other receiver types and reference
-returns, are skipped with a diagnostic.
+and synchronous. Arguments may be i32/bool or call-bounded references
+(`&Self`, `&mut Self`) to the same struct. Returns may be unit, scalar, or
+owned `Self`. Reference-bearing catalogs use schema 2 and encode these
+parameters as `{"reference":{"owner":"Point","mutable":false}}`. Catalogs
+without reference parameters retain schema 1. Unsupported methods, including
+trait impls, other receiver types, static lifetimes and reference returns, are
+skipped with a diagnostic. The driver checks lifetimes before erasing regions.
 
 ## Read-only MIR and control dependence
 

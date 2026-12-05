@@ -8,12 +8,15 @@ use rusty_unit_core::associated::{Catalog, Method, MethodSignature, ReceiverMode
 use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
 
 pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
-    let methods = collect(tcx, true)
+    let methods: Vec<_> = collect(tcx, true)
         .into_iter()
         .map(|(_, method)| method)
         .collect();
+    let has_references = methods
+        .iter()
+        .any(|method| method.call.has_reference_parameters());
     let catalog = Catalog {
-        schema_version: SCHEMA_VERSION,
+        schema_version: if has_references { SCHEMA_VERSION } else { 1 },
         name: tcx.crate_name(LOCAL_CRATE).to_string(),
         methods,
     };
@@ -116,13 +119,15 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
     if src_file_path != crate::hir::source_path(tcx, *span)? {
         return Err("owner and methods must be in the same source file".into());
     }
-    let sig = tcx
-        .normalize_erasing_regions(env, tcx.fn_sig(id).instantiate_identity())
-        .skip_binder();
+    let original = tcx.fn_sig(id).instantiate_identity();
+    let sig = tcx.normalize_erasing_regions(env, original).skip_binder();
     if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
         return Err("non-Rust ABIs and variadic methods are not supported".into());
     }
     let mut inputs = sig.inputs();
+    // Normalization erases regions, so check the unnormalized signature before
+    // treating an actual Rust reference as a borrow confined to the call.
+    let original_inputs = original.skip_binder().inputs();
     let receiver = if matches!(
         tcx.associated_item(id).kind,
         ty::AssocKind::Fn { has_self: true, .. }
@@ -133,7 +138,9 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
         inputs = rest;
         match first.kind() {
             _ if *first == owner_ty => ReceiverMode::Owned,
-            TyKind::Ref(_, inner, mutability) if *inner == owner_ty => {
+            TyKind::Ref(_, inner, mutability)
+                if *inner == owner_ty && call_lifetime(original_inputs[0]) =>
+            {
                 if mutability.is_mut() {
                     ReceiverMode::Mutable
                 } else {
@@ -145,9 +152,21 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
     } else {
         ReceiverMode::Static
     };
+    let original_inputs = &original_inputs[sig.inputs().len() - inputs.len()..];
     let parameters = inputs
         .iter()
-        .map(|&ty| scalar(ty).ok_or_else(|| format!("unsupported parameter type {ty}")))
+        .zip(original_inputs)
+        .map(|(&ty, &original)| {
+            if let TyKind::Ref(_, inner, mutability) = ty.kind() {
+                if *inner == owner_ty && call_lifetime(original) {
+                    return Ok(ValueType::Reference {
+                        owner: owner.clone(),
+                        mutable: mutability.is_mut(),
+                    });
+                }
+            }
+            scalar(ty).ok_or_else(|| format!("unsupported parameter type {original}"))
+        })
         .collect::<Result<_, _>>()?;
     let result = sig.output();
     let output = if result.is_unit() {
@@ -169,6 +188,10 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
             signature: Signature { parameters, output },
         },
     })
+}
+
+fn call_lifetime(ty: Ty<'_>) -> bool {
+    matches!(ty.kind(), TyKind::Ref(region, ..) if matches!(region.kind(), ty::ReBound(..)))
 }
 
 fn scalar(ty: Ty<'_>) -> Option<ValueType> {

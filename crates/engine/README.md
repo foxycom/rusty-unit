@@ -32,8 +32,9 @@ library source file. Each is freshly constructed and passed once by value.
 Nested functions, other parameter types and statically detected nonterminating regions are skipped.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
-struct. General references, nested structs, arbitrary ownership-aware sequences,
-mutation and DynaMOSA remain future milestones.
+struct, with scoped borrows if a supported method takes references. Escaping
+references, nested structs, arbitrary ownership-aware sequences, mutation and
+DynaMOSA remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
@@ -58,7 +59,8 @@ crate code and is not a security sandbox. Windows execution is not supported yet
   for both instrumented candidates and archived tests; raw source snippets are
   not accepted as test statements. The container records the struct catalog;
   individual scalar programs remain IR v1, struct programs use IR v2, and
-  associated programs use IR v3 with a separate method signature catalog.
+  associated programs use IR v3 with a separate method signature catalog;
+  programs that use borrow bindings and scopes use IR v4.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -97,12 +99,29 @@ static initializer returning the owner, a zero-argument scalar reader taking
 `&self`, a unit-returning mutator taking `&mut self`, and optionally a
 zero-argument method consuming `self`. All selected bodies must have available
 MIR control-flow analysis. This policy selects by signature, not method name
-or inferred behavior. It has no persistent borrows or reference returns.
+or inferred behavior. The scalar-only method sequence has no borrow bindings
+or reference returns.
 
 Runs that generate an associated sequence use schema 3 for both `summary.json`
-and `test-cases.json`. Associated candidates record `call_sequence` in call
-order; their scalar seed slots also follow call order. The IR container records
+and `test-cases.json` when no candidate uses a borrow binding. Associated
+candidates record `call_sequence` in call order; their scalar seed slots also
+follow call order. The IR container records
 the typed `methods` catalog. Runs without method candidates retain the schema 2
 output. The same validated program is rendered for the instrumented run and
 the uninstrumented archive. Fixture assertions verify the method example's
 state change; the generator does not invent assertions.
+
+## Scoped borrow milestone
+
+`make borrow-example` constructs two instances, uses a shared argument and
+its nested reborrow for the first two comparisons, releases the shared loan,
+and mutates through a reborrow of a mutable argument. The final shared call
+observes the updates before the receiver is consumed. The plan prefers a
+reader with one `&Self` argument and a mutator with one `&Self` or
+`&mut Self` argument, falling back to the scalar-only role when needed. It
+selects by signature, not by name; borrow scopes cannot cross tests, and
+reference returns are not generated.
+
+Runs that generate a scoped loan use schema 4 for the summary and IR container.
+Only scalar inputs are sampled; borrow bindings are derived from already
+constructed values and saved in the typed program.

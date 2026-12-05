@@ -1,7 +1,12 @@
+use rusty_unit_core::mir_model::Analysis;
 use rusty_unit_engine::{Config, search};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "search/borrows.rs"]
+mod borrows;
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -40,43 +45,8 @@ impl Drop for Fixture {
     }
 }
 
-#[test]
-fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
-    use rusty_unit_core::associated::MethodSignatures;
-    use rusty_unit_core::mir_model::Analysis;
-    use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
-
-    let source = include_str!("../examples/methods/src/lib.rs");
-    let fixture = Fixture::new(source);
-    let run = |name| {
-        let mut config = fixture.config(name);
-        config.samples = 8;
-        search(config).unwrap()
-    };
-    let first = run("methods");
-    let second = run("repeat");
-    assert_eq!(first.schema_version, 3);
-    assert_eq!(first.candidates, second.candidates);
-    assert_eq!(first.archive, second.archive);
-    assert_eq!(first.passed, first.candidates.len());
-    assert_eq!(first.failed, 0);
-    assert!(!first.archive.is_empty());
-
-    let result = fixture.0.join("methods");
-    let ir_bytes = fs::read(result.join("test-cases.json")).unwrap();
-    assert_eq!(
-        ir_bytes,
-        fs::read(fixture.0.join("repeat/test-cases.json")).unwrap()
-    );
-    let ir: serde_json::Value = serde_json::from_slice(&ir_bytes).unwrap();
-    assert_eq!(ir["schema_version"], 3);
-    let methods: MethodSignatures = serde_json::from_value(ir["methods"].clone()).unwrap();
-    let structs: Structs = serde_json::from_value(ir["structs"].clone()).unwrap();
-    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
-    let analysis: Analysis =
-        serde_json::from_slice(&fs::read(result.join("mir.json")).unwrap()).unwrap();
-    let trace = fs::read_to_string(result.join("traces.txt")).unwrap();
-    let mut entry_calls = std::collections::BTreeMap::<u64, Vec<&str>>::new();
+fn observed_entries<'a>(trace: &str, analysis: &'a Analysis) -> BTreeMap<u64, Vec<&'a str>> {
+    let mut entry_calls = BTreeMap::<u64, Vec<&str>>::new();
     for line in trace.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
         let [test, function, block] = fields.as_slice() else {
@@ -103,6 +73,48 @@ fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation()
                 .push(&body.name);
         }
     }
+    entry_calls
+}
+
+#[test]
+fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
+    use rusty_unit_core::associated::MethodSignatures;
+    use rusty_unit_core::test_case::{Signatures, Structs, TestCase};
+
+    let source = include_str!("../examples/methods/src/lib.rs");
+    let fixture = Fixture::new(source);
+    let run = |name| {
+        let mut config = fixture.config(name);
+        config.samples = 8;
+        search(config).unwrap()
+    };
+    let first = run("methods");
+    let second = run("repeat");
+    assert_eq!(first.schema_version, 3);
+    assert_eq!(first.candidates, second.candidates);
+    assert_eq!(first.archive, second.archive);
+    assert_eq!(first.passed, first.candidates.len());
+    assert_eq!(first.failed, 0);
+    assert!(!first.archive.is_empty());
+
+    let result = fixture.0.join("methods");
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(result.join("associated.json")).unwrap()).unwrap();
+    assert_eq!(catalog["schema_version"], 1);
+    let ir_bytes = fs::read(result.join("test-cases.json")).unwrap();
+    assert_eq!(
+        ir_bytes,
+        fs::read(fixture.0.join("repeat/test-cases.json")).unwrap()
+    );
+    let ir: serde_json::Value = serde_json::from_slice(&ir_bytes).unwrap();
+    assert_eq!(ir["schema_version"], 3);
+    let methods: MethodSignatures = serde_json::from_value(ir["methods"].clone()).unwrap();
+    let structs: Structs = serde_json::from_value(ir["structs"].clone()).unwrap();
+    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(result.join("mir.json")).unwrap()).unwrap();
+    let trace = fs::read_to_string(result.join("traces.txt")).unwrap();
+    let entry_calls = observed_entries(&trace, &analysis);
 
     let archive_source = result.join("crate/src/lib.rs");
     let archived_rust = fs::read_to_string(&archive_source).unwrap();

@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::associated::{MethodSignatures, ReceiverMode};
 
+mod ownership;
+use ownership::{Access, Ownership};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ValueId(pub u32);
 
@@ -14,6 +17,7 @@ pub enum ValueType {
     I32,
     Bool,
     Struct(String),
+    Reference { owner: String, mutable: bool },
 }
 
 /// Compatibility name for the initial scalar IR API. New code uses ValueType.
@@ -92,6 +96,13 @@ pub enum Statement {
         arguments: Vec<ValueId>,
         result: Option<ValueId>,
     },
+    BeginScope,
+    EndScope,
+    Borrow {
+        result: ValueId,
+        source: ValueId,
+        mutable: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +142,9 @@ impl TestCase {
                 ValueType::Bool => Literal::Bool(input != 0),
                 ValueType::Struct(_) => {
                     return Err("nested struct generation is not supported yet".into());
+                }
+                ValueType::Reference { .. } => {
+                    return Err("references require explicit borrow statements".into());
                 }
             };
             let id = ValueId(statements.len() as u32);
@@ -218,14 +232,13 @@ impl TestCase {
         structs: &Structs,
         methods: &MethodSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=3) {
+        if !matches!(self.schema_version, 1..=4) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
             return Err("test case must contain 1..10001 statements".into());
         }
-        let mut values = BTreeMap::new();
-        let mut moved = BTreeSet::new();
+        let mut ownership = Ownership::new();
         for (index, statement) in self.statements.iter().enumerate() {
             let define = match statement {
                 Statement::Literal { result, value } => Some((*result, value.ty())),
@@ -260,14 +273,7 @@ impl TestCase {
                             .ok_or_else(|| {
                                 format!("statement {index}: unknown field {}", field.name)
                             })?;
-                        use_value(
-                            &values,
-                            &mut moved,
-                            field.value,
-                            &expected.ty,
-                            structs,
-                            index,
-                        )?;
+                        ownership.take(field.value, &expected.ty, structs, index)?;
                     }
                     Some((*result, ValueType::Struct(name.clone())))
                 }
@@ -282,9 +288,7 @@ impl TestCase {
                     let signature = signatures
                         .get(function)
                         .ok_or_else(|| format!("statement {index}: unknown function {function}"))?;
-                    for (argument, expected) in checked_arguments(signature, arguments, index)? {
-                        use_value(&values, &mut moved, argument, expected, structs, index)?;
-                    }
+                    self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
                     self.call_result(signature, *result, structs, index)?
                 }
                 Statement::AssociatedCall {
@@ -293,9 +297,9 @@ impl TestCase {
                     arguments,
                     result,
                 } => {
-                    if self.schema_version != 3 || !valid_path(function) {
+                    if self.schema_version < 3 || !valid_path(function) {
                         return Err(format!(
-                            "statement {index}: associated calls require IR v3 and a valid callable path"
+                            "statement {index}: associated calls require IR v3 or newer and a valid callable path"
                         ));
                     }
                     let method = methods.get(function).ok_or_else(|| {
@@ -314,10 +318,15 @@ impl TestCase {
                             return Err(format!("statement {index}: invalid receiver presence"));
                         }
                         (ReceiverMode::Owned, Some(id)) => {
-                            use_value(&values, &mut moved, *id, &owner, structs, index)?;
+                            ownership.take(*id, &owner, structs, index)?;
                         }
-                        (_, Some(id)) => {
-                            check_value(&values, &moved, *id, &owner, index)?;
+                        (mode, Some(id)) => {
+                            let access = if mode == ReceiverMode::Mutable {
+                                Access::Mutable
+                            } else {
+                                Access::Shared
+                            };
+                            ownership.check(*id, &owner, access, index)?;
                             if arguments.contains(id) {
                                 return Err(format!(
                                     "statement {index}: borrowed receiver cannot also be passed by value"
@@ -325,18 +334,75 @@ impl TestCase {
                             }
                         }
                     }
-                    for (argument, expected) in
-                        checked_arguments(&method.signature, arguments, index)?
-                    {
-                        use_value(&values, &mut moved, argument, expected, structs, index)?;
-                    }
+                    self.check_arguments(
+                        &mut ownership,
+                        &method.signature,
+                        arguments,
+                        structs,
+                        index,
+                    )?;
                     self.call_result(&method.signature, *result, structs, index)?
+                }
+                Statement::BeginScope | Statement::EndScope | Statement::Borrow { .. } => {
+                    if self.schema_version != 4 {
+                        return Err(format!(
+                            "statement {index}: borrows and scopes require IR v4"
+                        ));
+                    }
+                    match *statement {
+                        Statement::BeginScope => ownership.begin_scope(),
+                        Statement::EndScope => ownership.end_scope(index)?,
+                        Statement::Borrow {
+                            result,
+                            source,
+                            mutable,
+                        } => {
+                            ownership.borrow(result, source, mutable, structs, index)?;
+                        }
+                        _ => unreachable!(),
+                    }
+                    None
                 }
             };
             if let Some((id, ty)) = define {
-                if values.insert(id, ty).is_some() {
-                    return Err(format!("statement {index}: duplicate value {}", id.0));
+                ownership.define(id, ty, None, index)?;
+            }
+        }
+        ownership.finish()
+    }
+
+    fn check_arguments(
+        &self,
+        ownership: &mut Ownership,
+        signature: &Signature,
+        arguments: &[ValueId],
+        structs: &Structs,
+        index: usize,
+    ) -> Result<(), String> {
+        if arguments.len() != signature.parameters.len() {
+            return Err(format!("statement {index}: wrong argument count"));
+        }
+        let mut exclusive = BTreeSet::new();
+        for (&argument, expected) in arguments.iter().zip(&signature.parameters) {
+            if let ValueType::Reference { mutable, .. } = expected {
+                if self.schema_version != 4 {
+                    return Err(format!(
+                        "statement {index}: reference arguments require IR v4"
+                    ));
                 }
+                let access = if *mutable {
+                    Access::Mutable
+                } else {
+                    Access::Shared
+                };
+                ownership.check(argument, expected, access, index)?;
+                if *mutable && !exclusive.insert(argument) {
+                    return Err(format!(
+                        "statement {index}: duplicate mutable reference argument"
+                    ));
+                }
+            } else {
+                ownership.take(argument, expected, structs, index)?;
             }
         }
         Ok(())
@@ -349,6 +415,11 @@ impl TestCase {
         structs: &Structs,
         index: usize,
     ) -> Result<Option<(ValueId, ValueType)>, String> {
+        if matches!(signature.output, Output::Value(ValueType::Reference { .. })) {
+            return Err(format!(
+                "statement {index}: reference returns are not supported"
+            ));
+        }
         let Some(id) = result else { return Ok(None) };
         let Output::Value(ty) = &signature.output else {
             return Err(format!("statement {index}: return value cannot be bound"));
@@ -383,6 +454,17 @@ impl TestCase {
         methods: &MethodSignatures,
     ) -> Result<String, String> {
         self.validate_with_methods(signatures, structs, methods)?;
+        let references: BTreeSet<_> = self
+            .statements
+            .iter()
+            .filter_map(|statement| {
+                if let Statement::Borrow { result, .. } = statement {
+                    Some(*result)
+                } else {
+                    None
+                }
+            })
+            .collect();
         let mutable: BTreeSet<_> = self
             .statements
             .iter()
@@ -390,6 +472,11 @@ impl TestCase {
                 Statement::AssociatedCall {
                     function, receiver, ..
                 } if methods[function].receiver == ReceiverMode::Mutable => *receiver,
+                Statement::Borrow {
+                    source,
+                    mutable: true,
+                    ..
+                } if !references.contains(source) => Some(*source),
                 _ => None,
             })
             .collect();
@@ -420,19 +507,29 @@ impl TestCase {
                 } => {
                     let destination = result.map(binding).unwrap_or_else(|| "_".into());
                     let mut args = Vec::new();
-                    if let Statement::AssociatedCall {
-                        receiver: Some(id), ..
-                    } = statement
-                    {
-                        let prefix = match methods[function].receiver {
-                            ReceiverMode::Owned => "",
-                            ReceiverMode::Shared => "&",
-                            ReceiverMode::Mutable => "&mut ",
-                            ReceiverMode::Static => unreachable!("validated receiver"),
+                    let signature = if let Statement::AssociatedCall { receiver, .. } = statement {
+                        let method = &methods[function];
+                        if let Some(id) = receiver {
+                            let prefix = match method.receiver {
+                                ReceiverMode::Owned => "",
+                                ReceiverMode::Shared => "&",
+                                ReceiverMode::Mutable => "&mut ",
+                                ReceiverMode::Static => unreachable!("validated receiver"),
+                            };
+                            args.push(format!("{prefix}value_{}", id.0));
+                        }
+                        &method.signature
+                    } else {
+                        &signatures[function]
+                    };
+                    args.extend(arguments.iter().zip(&signature.parameters).map(|(id, ty)| {
+                        let prefix = if matches!(ty, ValueType::Reference { mutable: true, .. }) {
+                            "&mut *"
+                        } else {
+                            ""
                         };
-                        args.push(format!("{prefix}value_{}", id.0));
-                    }
-                    args.extend(arguments.iter().map(|id| format!("value_{}", id.0)));
+                        format!("{prefix}value_{}", id.0)
+                    }));
                     let arguments = args.join(", ");
                     text.push_str(&format!(
                         "let {destination} = crate::{function}({arguments});\n"
@@ -453,62 +550,24 @@ impl TestCase {
                         binding(*result)
                     ));
                 }
+                Statement::BeginScope => text.push_str("{\n"),
+                Statement::EndScope => text.push_str("}\n"),
+                Statement::Borrow {
+                    result,
+                    source,
+                    mutable,
+                } => {
+                    let access = if *mutable { "&mut " } else { "&" };
+                    let deref = if references.contains(source) { "*" } else { "" };
+                    text.push_str(&format!(
+                        "let value_{} = {access}{deref}value_{};\n",
+                        result.0, source.0
+                    ));
+                }
             }
         }
         Ok(text)
     }
-}
-
-fn checked_arguments<'a>(
-    signature: &'a Signature,
-    arguments: &'a [ValueId],
-    index: usize,
-) -> Result<impl Iterator<Item = (ValueId, &'a ValueType)>, String> {
-    if arguments.len() != signature.parameters.len() {
-        return Err(format!("statement {index}: wrong argument count"));
-    }
-    Ok(arguments.iter().copied().zip(&signature.parameters))
-}
-
-fn use_value(
-    values: &BTreeMap<ValueId, ValueType>,
-    moved: &mut BTreeSet<ValueId>,
-    id: ValueId,
-    expected: &ValueType,
-    structs: &Structs,
-    index: usize,
-) -> Result<(), String> {
-    check_value(values, moved, id, expected, index)?;
-    if let ValueType::Struct(name) = expected {
-        if !structs.contains_key(name) {
-            return Err(format!("statement {index}: unknown struct type"));
-        }
-        // No Copy trait facts are exported yet: all structs are conservatively moved.
-        moved.insert(id);
-    }
-    Ok(())
-}
-
-fn check_value(
-    values: &BTreeMap<ValueId, ValueType>,
-    moved: &BTreeSet<ValueId>,
-    id: ValueId,
-    expected: &ValueType,
-    index: usize,
-) -> Result<(), String> {
-    let actual = values
-        .get(&id)
-        .ok_or_else(|| format!("statement {index}: undefined value {}", id.0))?;
-    if moved.contains(&id) {
-        return Err(format!(
-            "statement {index}: use after move of value {}",
-            id.0
-        ));
-    }
-    if actual != expected {
-        return Err(format!("statement {index}: argument type mismatch"));
-    }
-    Ok(())
 }
 
 /// Syntactic ASCII path check; visibility still requires analyzed compiler facts.
