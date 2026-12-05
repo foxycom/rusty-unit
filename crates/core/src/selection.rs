@@ -5,21 +5,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::feedback::BranchGoalId;
 
-pub type FitnessVector = BTreeMap<BranchGoalId, (usize, u64)>;
+pub type FitnessVector<G = BranchGoalId> = BTreeMap<G, (usize, u64)>;
 
-pub struct Individual<'a> {
+pub struct Individual<'a, G = BranchGoalId> {
     pub id: u64,
     pub statements: usize,
-    pub fitness: &'a FitnessVector,
+    pub fitness: &'a FitnessVector<G>,
 }
 
 /// One measured representative of each objective enters front zero. Rank the
 /// remaining candidates by Pareto dominance; length and ID break ranking ties.
-pub fn preference_fronts(
-    individuals: &[Individual<'_>],
-    goals: &BTreeSet<BranchGoalId>,
+pub fn preference_fronts<G: Ord>(
+    individuals: &[Individual<'_, G>],
+    goals: &BTreeSet<G>,
 ) -> Vec<Vec<u64>> {
-    let order = |individual: &Individual<'_>| (individual.statements, individual.id);
+    let order = |individual: &Individual<'_, G>| (individual.statements, individual.id);
     let preferred: BTreeSet<_> = goals
         .iter()
         .filter_map(|goal| {
@@ -84,10 +84,10 @@ pub fn preference_fronts(
 
 /// Order each front by the largest number of objectives on which any peer
 /// improves on the individual. Keep the existing length/ID order on ties.
-pub fn sort_by_subvector_dominance(
+pub fn sort_by_subvector_dominance<G: Ord>(
     fronts: &mut [Vec<u64>],
-    individuals: &[Individual<'_>],
-    goals: &BTreeSet<BranchGoalId>,
+    individuals: &[Individual<'_, G>],
+    goals: &BTreeSet<G>,
 ) {
     let fitness: BTreeMap<_, _> = individuals
         .iter()
@@ -117,10 +117,10 @@ pub fn sort_by_subvector_dominance(
     }
 }
 
-fn dominance(
-    left: &Individual<'_>,
-    right: &Individual<'_>,
-    goals: &BTreeSet<BranchGoalId>,
+fn dominance<G: Ord>(
+    left: &Individual<'_, G>,
+    right: &Individual<'_, G>,
+    goals: &BTreeSet<G>,
 ) -> Option<Ordering> {
     let mut order = Ordering::Equal;
     for goal in goals {

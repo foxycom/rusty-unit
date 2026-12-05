@@ -8,7 +8,6 @@ use rusty_unit_core::feedback::{
     BranchGoal, BranchGoalId, Fitness, TestFeedback, branch_fitness, parse_trace,
 };
 use rusty_unit_core::mir_model::{Analysis, Function};
-use rusty_unit_core::selection::FitnessVector;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -43,8 +42,8 @@ struct BranchEvaluation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct MatchArmGoalId {
-    function_id: u64,
+pub(super) struct MatchArmGoalId {
+    pub(super) function_id: u64,
     source_block: usize,
     target_block: usize,
 }
@@ -74,16 +73,19 @@ impl CaseEvaluation {
         })
     }
 
-    pub(super) fn fitness_vector(&self) -> FitnessVector {
-        self.branch_fitness
+    pub(super) fn branch_scores(&self) -> impl Iterator<Item = (BranchGoalId, (usize, u64))> + '_ {
+        self.branch_fitness.iter().map(|entry| {
+            (
+                entry.goal,
+                (entry.fitness.approach_level, entry.fitness.branch_distance),
+            )
+        })
+    }
+
+    pub(super) fn match_arm_distances(&self) -> impl Iterator<Item = (MatchArmGoalId, u64)> + '_ {
+        self.match_arm_fitness
             .iter()
-            .map(|entry| {
-                (
-                    entry.goal,
-                    (entry.fitness.approach_level, entry.fitness.branch_distance),
-                )
-            })
-            .collect()
+            .map(|entry| (entry.goal, entry.fitness.branch_distance))
     }
 }
 
@@ -94,7 +96,7 @@ pub(super) struct BatchEvaluation {
     pub(super) error: Option<String>,
     pub(super) total_blocks: usize,
     pub(super) branch_goals: Vec<BranchGoalId>,
-    match_arm_goals: BTreeSet<MatchArmGoalId>,
+    pub(super) match_arm_goals: BTreeSet<MatchArmGoalId>,
     pub(super) cases: Vec<CaseEvaluation>,
 }
 

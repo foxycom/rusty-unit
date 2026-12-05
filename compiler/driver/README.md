@@ -291,9 +291,9 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 
 ## Remaining work
 
-Extend the supported type/ownership model and use the measured integer arm
-fitness in search. The native engine has a bounded DynaMOSA mode over
-Boolean branch feedback. The Java implementation remains a source reference
+Extend the supported type/ownership model and extend dynamic activation beyond
+Boolean branch feedback. Fixed-target selection already uses measured integer
+arm fitness. The Java implementation remains a source reference
 only; see the [roadmap](../../ROADMAP.md).
 
 ## First branch-distance and fitness milestone
@@ -341,8 +341,9 @@ distance, precision and `approach_level + d/(d+1)`. A directly evaluated predica
 has approach level zero. For an unevaluated predicate, only an unambiguous acyclic
 chain of labeled boolean control prerequisites is currently supported. Ambiguous
 dependencies, unobserved loops, mismatched targets, or missing/inconsistent traces
-return `None`, not an invented fitness value. General CFG and integer arm fitness
-remain future work. Java is retained only as a source reference.
+return `None`, not an invented fitness value. General CFG fitness, including
+approach levels for unobserved integer arms, remains future work. Java is
+retained only as a source reference.
 
 ### Integer switch arms
 
@@ -363,6 +364,6 @@ records are unchanged.
 match test_id function_id source_block target_block distance
 ```
 
-The engine reports directly observed arm fitness but does not yet use it for
-selection, seeding or DynaMOSA. This measures MIR edges, not arbitrary
-source-level pattern syntax.
+The engine reports directly observed arm fitness and uses it for fixed-target
+selection, but not for seeding or DynaMOSA. This measures MIR edges, not
+arbitrary source-level pattern syntax.

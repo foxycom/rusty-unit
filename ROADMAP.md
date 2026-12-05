@@ -54,7 +54,8 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Bounded generic inherent impls and concrete associated type projections.
 - [x] Implement bounded mutation, crossover, seeding and DynaMOSA with native fixtures.
 - [x] Report directly observed integer arm fitness.
-- [ ] Use integer arm fitness for fixed-target selection.
+- [x] Use integer arm fitness for fixed-target selection.
+- [ ] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
 - [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
@@ -64,8 +65,10 @@ does not replace the full legacy typed test-case model or search policy.
 The bounded DynaMOSA milestone (5f) is complete. The driver now exports and
 instruments explicit `i32` arms with unique successors; the smoke test verifies
 signed and extreme values, non-taken arms, and unchanged results with and
-without instrumentation. Candidate reports now include directly observed arm
-fitness. Resume with fixed-target selection before extending dynamic activation.
+without instrumentation. Candidate reports and fixed-target selection now use
+directly observed arm fitness. A nine-candidate, equal-seed fixture verifies that
+the measured distance selects the parent of an archived arm-covering offspring.
+Resume with unambiguous mixed Boolean/arm prerequisites for DynaMOSA.
 The obsolete metrics tools have been retired. Track remaining legacy parity
 before retiring the reference code.
 The primitive demo still

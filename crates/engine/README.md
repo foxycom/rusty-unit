@@ -112,7 +112,9 @@ capped by the remaining candidate budget. Parents are kept separately for each
 primary callable. The preference front selects the best measured individual
 for each still-uncovered goal of that callable; the rest are ordered into
 Pareto fronts over those same goals. Goals come from the original MIR analysis
-and no dependencies are used to activate new goals. Fitness compares the
+and include Boolean outcomes and supported explicit integer `match` arms. No
+dependencies are used to activate new goals. An arm is removed from ranking
+after a passing test reports zero distance to it. Fitness compares the
 approach level then branch distance; a missing value ranks after a measured
 one, never as a numeric zero. Within equal rank, shorter programs and then
 smaller candidate IDs come first.
@@ -207,7 +209,8 @@ goals by `function_id`, `source_block`, and `target_block`. Each candidate's
 fields as Boolean branches: approach level zero, the minimum measured distance
 across switch executions, precise feedback, and normalized score. Zero distance
 means the arm was taken; a missing entry means its distance is unknown. These
-fields are diagnostic only and do not affect parent selection or the archive.
+fields guide fixed-target parent selection only; they do not directly affect the
+archive or DynaMOSA activation.
 
 The report also records instrumented-batch failures: compilation failure,
 timeout, execution error, or incomplete feedback. A case known to have started
@@ -217,8 +220,9 @@ An unsuccessful batch publishes no coverage or fitness and is not archived.
 Compiler diagnostic records appear in `execution.stdout`; see
 `execution.stderr` for Cargo and monitor messages. The report's `complete`
 status describes the instrumented batch, not the later archive replay.
-The fixed-target and DynaMOSA modes use Boolean feedback to select parents. The
-other modes retain their original single-batch policies.
+Fixed-target selection uses both kinds of feedback, whereas DynaMOSA currently
+uses only Boolean feedback. The other modes retain their original single-batch
+policies.
 
 Except for DynaMOSA's per-goal representatives, the archive retains a passing
 test only if it adds a normal-flow block objective.
