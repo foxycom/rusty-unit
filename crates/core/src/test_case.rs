@@ -89,6 +89,8 @@ pub enum Output {
     DiscardOnly,
     /// The compiler proved this is a standard Result, whose payload is opaque.
     ResultStatus,
+    /// The compiler proved the success payload is the standard Duration.
+    ResultDuration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,7 @@ pub enum Output {
 pub enum ResultExpectation {
     Ok,
     Err,
+    Duration { seconds: u64, nanoseconds: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,7 +192,7 @@ impl TestCase {
                 arguments: vec![ValueId(0)],
                 result: None,
             },
-            8,
+            string_schema_version(function, signatures, 8),
             signatures,
         )
     }
@@ -207,7 +210,11 @@ impl TestCase {
                 argument: ValueId(0),
                 expected,
             },
-            9,
+            if matches!(expected, ResultExpectation::Duration { .. }) {
+                10
+            } else {
+                string_schema_version(function, signatures, 9)
+            },
             signatures,
         )
     }
@@ -463,7 +470,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=9) {
+        if !matches!(self.schema_version, 1..=10) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -523,7 +530,9 @@ impl TestCase {
                     self.call_result(signature, *result, structs, index)?
                 }
                 Statement::AssertResult {
-                    function, argument, ..
+                    function,
+                    argument,
+                    expected,
                 } => {
                     if self.schema_version < 9 || !valid_path(function) {
                         return Err(format!(
@@ -532,8 +541,20 @@ impl TestCase {
                     }
                     let signature = signatures
                         .get(function)
-                        .filter(|signature| signature.output == Output::ResultStatus && signature.parameters == [ValueType::Str])
+                        .filter(|signature| matches!(signature.output, Output::ResultStatus | Output::ResultDuration) && signature.parameters == [ValueType::Str])
                         .ok_or_else(|| format!("statement {index}: {function} must accept a string and return a standard Result"))?;
+                    if let ResultExpectation::Duration { nanoseconds, .. } = expected {
+                        if self.schema_version < 10 || signature.output != Output::ResultDuration {
+                            return Err(format!(
+                                "statement {index}: duration assertions require IR v10 and Result<Duration, _>"
+                            ));
+                        }
+                        if *nanoseconds >= 1_000_000_000 {
+                            return Err(format!(
+                                "statement {index}: duration nanoseconds must be less than 1000000000"
+                            ));
+                        }
+                    }
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
                     None
                 }
@@ -838,14 +859,27 @@ impl TestCase {
                     argument,
                     expected,
                 } => {
-                    let variant = match expected {
-                        ResultExpectation::Ok => "Ok",
-                        ResultExpectation::Err => "Err",
-                    };
-                    text.push_str(&format!(
-                        "assert!(matches!(crate::{function}(value_{}), ::core::result::Result::{variant}(_)), \"{function}: expected {variant}\");\n",
-                        argument.0
-                    ));
+                    let input = argument.0;
+                    match expected {
+                        ResultExpectation::Ok | ResultExpectation::Err => {
+                            let variant = if *expected == ResultExpectation::Ok {
+                                "Ok"
+                            } else {
+                                "Err"
+                            };
+                            text.push_str(&format!(
+                                "assert!(matches!(crate::{function}(value_{input}), ::core::result::Result::{variant}(_)), \"{function}: expected {variant}\");\n"
+                            ));
+                        }
+                        ResultExpectation::Duration {
+                            seconds,
+                            nanoseconds,
+                        } => {
+                            text.push_str(&format!(
+                                "assert_eq!(crate::{function}(value_{input}).ok(), ::core::option::Option::Some(::core::time::Duration::new({seconds}_u64, {nanoseconds}_u32)), \"{function}: unexpected duration\");\n"
+                            ));
+                        }
+                    }
                 }
                 Statement::Call {
                     function,
@@ -986,6 +1020,17 @@ fn check_fields(
         ownership.take(field.value, &expected.ty, structs, index)?;
     }
     Ok(())
+}
+
+fn string_schema_version(function: &str, signatures: &Signatures, minimum: u32) -> u32 {
+    if signatures
+        .get(function)
+        .is_some_and(|signature| signature.output == Output::ResultDuration)
+    {
+        10
+    } else {
+        minimum
+    }
 }
 
 /// Syntactic ASCII path check; visibility still requires analyzed compiler facts.

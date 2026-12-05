@@ -5,7 +5,7 @@ use rustc_hir::def::DefKind;
 use rustc_hir::{Item, ItemKind, VariantData};
 use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
 use rustc_span::def_id::{DefId, LOCAL_CRATE};
-use rustc_span::{FileName, Span};
+use rustc_span::{FileName, Span, Symbol};
 
 use crate::model::{Analysis, Callable, Function, Param, Primitive, Struct, StructInit, Type};
 
@@ -132,9 +132,18 @@ pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, Str
     })
 }
 
+pub(crate) enum StringReturn {
+    Opaque,
+    Result,
+    DurationResult,
+}
+
 /// Native parser discovery does not need to represent a discarded return type
 /// in the legacy HIR wire format.
-pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, String, bool)> {
+pub(crate) fn string_target(
+    tcx: TyCtxt<'_>,
+    item: &Item<'_>,
+) -> Option<(String, String, StringReturn)> {
     let (def_id, sig) = checked_function(tcx, item).ok()?;
     let [argument] = sig.inputs() else {
         return None;
@@ -158,12 +167,22 @@ pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String,
         }
         parent = tcx.opt_parent(module);
     }
-    let returns_result = matches!(sig.output().kind(), TyKind::Adt(def, _)
-        if tcx.is_diagnostic_item(rustc_span::sym::Result, def.did()));
+    let output = match sig.output().kind() {
+        TyKind::Adt(def, args) if tcx.is_diagnostic_item(rustc_span::sym::Result, def.did()) => {
+            if matches!(args.type_at(0).kind(), TyKind::Adt(payload, _)
+                if tcx.is_diagnostic_item(Symbol::intern("Duration"), payload.did()))
+            {
+                StringReturn::DurationResult
+            } else {
+                StringReturn::Result
+            }
+        }
+        _ => StringReturn::Opaque,
+    };
     Some((
         tcx.def_path_str(def_id),
         source_path(tcx, item.span).ok()?,
-        returns_result,
+        output,
     ))
 }
 

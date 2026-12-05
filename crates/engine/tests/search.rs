@@ -195,6 +195,93 @@ fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
 }
 
 #[test]
+fn parser_duration_checks_compare_exact_payloads_and_require_the_standard_type() {
+    let fixture = Fixture::new(
+        r#"
+pub fn parse(input: &str) -> Result<std::time::Duration, Error> {
+    if input.is_empty() { Err(Error) } else { Ok(std::time::Duration::new(1, 500_000_000)) }
+}
+pub struct Error;
+pub struct Duration;
+pub fn lookalike(_: &str) -> Result<Duration, Error> { Ok(Duration) }
+"#,
+    );
+    let corpus = fixture.0.join("durations.json");
+    let run = |name, samples, checks: serde_json::Value| {
+        fs::write(&corpus, serde_json::to_vec(&checks).unwrap()).unwrap();
+        let output = fixture.0.join(name);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+            .args(["search", "--crate"])
+            .arg(fixture.0.join("input"))
+            .arg("--output")
+            .arg(&output)
+            .args(["--samples", samples, "--parser-corpus"])
+            .arg(&corpus)
+            .output()
+            .unwrap();
+        (output, result)
+    };
+    let (output, result) = run(
+        "correct-duration",
+        "8",
+        serde_json::json!({"parse": [
+            {"input": "1.5s", "expect": {"duration": {"seconds": 1, "nanoseconds": 500_000_000}}},
+            {"input": "", "expect": "err"},
+            {"input": "legacy", "expect": "ok"}
+        ]}),
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("test-cases.json")).unwrap()).unwrap();
+    assert_eq!(ir["schema_version"], 10);
+    let archive = fs::read_to_string(output.join("generated-tests/src/lib.rs")).unwrap();
+    assert!(archive.contains("::core::time::Duration::new(1_u64, 500000000_u32)"));
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("rusty_tests::case_2 ... ok"));
+    assert!(replay.contains("rusty_tests::case_4 ... ok"));
+    assert!(replay.contains("rusty_tests::case_6 ... ok"));
+
+    let (output, result) = run(
+        "wrong-duration",
+        "2",
+        serde_json::json!({"parse": [
+            {"input": "1.5s", "expect": {"duration": {"seconds": 1, "nanoseconds": 500_000_001}}}
+        ]}),
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("case_2"));
+    let execution = fs::read_to_string(output.join("execution.stdout")).unwrap();
+    assert!(execution.contains("unexpected duration"), "{execution}");
+    assert!(!output.join("summary.json").exists());
+    assert!(!output.join("generated-tests").exists());
+
+    let (_, result) = run(
+        "lookalike-duration",
+        "2",
+        serde_json::json!({"lookalike": [
+            {"input": "1.5s", "expect": {"duration": {"seconds": 1, "nanoseconds": 500_000_000}}}
+        ]}),
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("must return Result<Duration, _>"));
+
+    let (output, result) = run(
+        "overflowing-nanos",
+        "2",
+        serde_json::json!({"parse": [
+            {"input": "1.5s", "expect": {"duration": {"seconds": 1, "nanoseconds": 1_000_000_000}}}
+        ]}),
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("nanoseconds must be less"));
+    assert!(!output.join("execution.stdout").exists());
+}
+
+#[test]
 fn cli_selects_workspace_library_with_a_local_same_name_dependency() {
     let fixture = Fixture::new("");
     let input = fixture.0.join("input");

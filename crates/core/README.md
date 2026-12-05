@@ -52,4 +52,9 @@ IR v8 adds an escaped string-literal statement of type `&str` and allows passing
 it to a compiler-cataloged function. Parser calls use discard-only results.
 IR v1–v7 remain valid for their original statement types.
 
+IR v9 adds explicit `Ok`/`Err` checks for compiler-verified `Result` returns.
+IR v10 additionally asserts exact normalized seconds and nanoseconds for
+compiler-verified `Result<Duration, _>` returns. It does not expose the error
+payload or infer an expected value from the implementation.
+
 This does not change the existing HIR/MIR contracts or experiment storage.

@@ -440,9 +440,16 @@ the default for unlisted parser paths.
 
 The [explicit expectations](experiments/humantime-expectations.json) verify
 six documented success/error cases across the three parsers on the unchanged
-release. All six were exported and replayed without instrumentation. Payload
-value checks are not part of this slice; passing explicit checks are retained
-even without additional coverage, and failed checks stop the run.
+release. All six were exported and replayed without instrumentation. Passing
+explicit checks are retained even without additional coverage, and failed
+checks stop the run.
+
+IR v10 adds exact `Result<Duration, _>` success-payload checks. On the unchanged
+`humantime 2.4.0` release, the corpus checks `1h 30m = 5400s` and
+`1.5s = 1s + 500000000ns`, alongside the existing variant checks. Both values
+passed instrumented execution and uninstrumented replay. Raising the expected
+nanoseconds by one failed the run and produced no successful archive. Other
+payload types and inference of expected values remain outside this slice.
 
 ## Deferred decision: serverless experiment storage
 

@@ -20,6 +20,9 @@ pub struct Analysis {
     /// String targets returning the standard Rust Result type.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub result_string_targets: BTreeSet<String>,
+    /// String targets returning a standard Result with a standard Duration payload.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub duration_result_string_targets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]

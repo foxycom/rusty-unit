@@ -26,6 +26,16 @@ impl ParserInput {
         matches!(self, Self::Checked(_))
     }
 
+    pub(super) fn expects_duration(&self) -> bool {
+        matches!(
+            self,
+            Self::Checked(CheckedInput {
+                expect: ResultExpectation::Duration { .. },
+                ..
+            })
+        )
+    }
+
     fn case(&self) -> (&str, Option<ResultExpectation>) {
         match self {
             Self::Plain(input) => (input, None),

@@ -9,6 +9,8 @@ use rustc_span::def_id::LOCAL_CRATE;
 use rusty_unit_core::graph::control_dependence;
 use rusty_unit_core::mir_model::{self as model, Block, Edge, EdgeKind, MatchArm, SourceLocation};
 
+use crate::hir::StringReturn;
+
 pub struct Options {
     pub output: PathBuf,
     pub crate_name: String,
@@ -34,12 +36,16 @@ impl Options {
         let mut comparison_constants = BTreeMap::new();
         let mut string_targets = BTreeSet::new();
         let mut result_string_targets = BTreeSet::new();
+        let mut duration_result_string_targets = BTreeSet::new();
         let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
-            if let Some((name, source, returns_result)) = crate::hir::string_target(tcx, item) {
+            if let Some((name, source, output)) = crate::hir::string_target(tcx, item) {
                 string_targets.insert(name.clone());
-                if returns_result {
+                if matches!(output, StringReturn::Result | StringReturn::DurationResult) {
                     result_string_targets.insert(name.clone());
+                }
+                if matches!(output, StringReturn::DurationResult) {
+                    duration_result_string_targets.insert(name.clone());
                 }
                 let global_id = name.replace("::", "__");
                 return Some((item.owner_id.def_id, name, global_id, source));
@@ -182,6 +188,7 @@ impl Options {
             comparison_constants,
             string_targets,
             result_string_targets,
+            duration_result_string_targets,
         };
         crate::output::write(
             &self.output,

@@ -8,7 +8,8 @@
     {"input": "2024-13-01 12:34:56", "expect": "err"}
   ],
   "duration::parse_duration": [
-    {"input": "1h 30m", "expect": "ok"},
+    {"input": "1h 30m", "expect": {"duration": {"seconds": 5400, "nanoseconds": 0}}},
+    {"input": "1.5s", "expect": {"duration": {"seconds": 1, "nanoseconds": 500000000}}},
     {"input": "1x", "expect": "err"}
   ]
 }

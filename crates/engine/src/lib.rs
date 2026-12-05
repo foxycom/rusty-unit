@@ -576,6 +576,14 @@ pub fn search_with_options(
         let checked = corpus
             .get(name)
             .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::is_checked));
+        let duration_checked = corpus
+            .get(name)
+            .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::expects_duration));
+        if duration_checked && !mir.duration_result_string_targets.contains(name) {
+            return Err(format!(
+                "parser corpus target {name} must return Result<Duration, _> to check a duration"
+            ));
+        }
         if checked && !mir.result_string_targets.contains(name) {
             return Err(format!(
                 "parser corpus target {name} must return a standard Result to use an expectation"
@@ -585,7 +593,9 @@ pub fn search_with_options(
             name.clone(),
             Signature {
                 parameters: layout.clone(),
-                output: if checked {
+                output: if duration_checked {
+                    Output::ResultDuration
+                } else if checked {
                     Output::ResultStatus
                 } else {
                     Output::DiscardOnly
@@ -1227,6 +1237,7 @@ impl ProgramCatalogs<'_> {
             .iter()
             .filter(|(_, signature)| {
                 (schema_version >= 9 || signature.output != Output::ResultStatus)
+                    && (schema_version >= 10 || signature.output != Output::ResultDuration)
                     && signature.parameters.iter().all(|ty| match ty {
                         ValueType::GenericStruct(_) => schema_version >= 6,
                         ValueType::Str => schema_version >= 8,

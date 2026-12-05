@@ -62,7 +62,7 @@ Other parameter types and statically detected nonterminating regions are skipped
 The parser mode additionally handles public free functions with exactly one
 shared `&str` argument, including callable paths in modules. The result is
 discarded unless a configured check asserts the variant of a standard
-`Result`; opaque payloads such as `Duration` are never bound.
+`Result` or the exact value of a standard `Duration` success payload.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
@@ -100,13 +100,22 @@ functions still use the built-in corpus. The input file is saved as
 
 An entry can instead be an explicit check, for example
 `{"input":"1s","expect":"ok"}` or `{"input":"bad","expect":"err"}`.
-Checks require a compiler-verified standard `Result`; they assert its variant,
-not the payload. They run once before ordinary inputs for that target, must
+Variant checks require a compiler-verified standard `Result`. For
+`Result<Duration, _>`, a check can also assert the exact success payload:
+
+```json
+{"input":"1.5s","expect":{"duration":{"seconds":1,"nanoseconds":500000000}}}
+```
+
+Specify normalized values: `seconds` is an unsigned 64-bit integer and
+`nanoseconds` must be between zero and 999999999. Both values come from the
+corpus, not from observed output. Checks run once before ordinary inputs for that target, must
 fit in the requested sample budget, and are included in the exported archive
 even when they add no coverage. If a checked case panics or the expected
 variant does not match, the run fails and retains diagnostics instead of
 publishing a successful archive. A checked-only list falls back to the
-built-in corpus after its required checks. Check statements use IR v9.
+built-in corpus after its required checks. Variant-only checks use IR v9;
+exact duration checks use IR v10.
 
 ### Constant seeding
 
