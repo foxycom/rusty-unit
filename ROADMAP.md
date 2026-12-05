@@ -53,6 +53,33 @@ replacement for the old generator's typed test-case model.
 
 ## Next milestones and acceptance criteria
 
+### Resume checkpoint and working rules
+
+Last completed milestone: public named struct construction and one-time by-value
+consumption, with 37 tests passing at that checkpoint. The primitive demo still
+archives four tests covering seven normal-flow blocks; the separate struct demo
+archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
+These are regression fixtures, not a claim about arbitrary crates or a required
+test count for future milestones. Implementation is paused after documenting this
+plan; resume with milestone 2a, not by starting all later milestones together.
+
+For every implementation slice:
+
+1. Read the current workspace and Git status; preserve unrelated changes and any
+   newer compiler work. The root Cargo workspace is the authority for active code.
+2. Specify the supported subset and failure/skip behavior before adding it. Do not
+   turn unknown types, visibility, lifetimes or receiver modes into guessed facts.
+3. Implement a small vertical slice with compiler-independent models in core,
+   compiler queries/adaptation in driver, and sampling/execution policy in engine.
+4. Verify focused cases, then the affected workspace regressions and CLI example.
+   Keep source-preservation, deterministic-seed, timeout, panic filtering and
+   uninstrumented archive-verification tests intact.
+5. Update schema versions, docs and this roadmap together. Commit a verified
+   checkpoint; do not mark a whole feature complete after metadata-only support.
+6. Review whether an old reference component is now redundant; remove it only
+   after its required behavior is represented by modern tests (see retirement
+   gates below). Never add Java back as a build/runtime dependency.
+
 ### 1. Named structs — implemented bounded milestone
 
 Extend the signature catalog and IR with local non-generic named structs and
@@ -71,6 +98,51 @@ Export inherent impl items from HIR and distinguish static calls, by-value self,
 method and then a mutation method in one compiled/executed test. Trait methods,
 generic impls and cross-module/private access remain separate scope extensions.
 
+#### 2a. Export and inspect inherent-call metadata
+
+- Start with non-generic inherent impls on the already supported crate-root local
+  named structs. Inspect the pinned compiler's actual APIs before adapting code.
+- Export associated path, owner type, parameter and return types, visibility,
+  source context and receiver mode: no receiver / owned self / shared self /
+  mutable self. Do not infer the receiver from its textual parameter name.
+- Initially exclude trait impls, generic impls, unsafe/async methods, escaping
+  reference returns and unsupported argument types with explicit diagnostics.
+- Keep primitive/struct HIR and MIR fixtures valid. If the interchange contract
+  changes, version it and document how old output is handled rather than silently
+  reinterpreting a payload.
+- Acceptance: inspect metadata for `Point::new(i32) -> Point`, `read(&self) -> i32`,
+  `update(&mut self, i32) -> ()` and `finish(self) -> i32`; negative fixtures cover
+  private/unsupported methods and ensure they are not offered as callable targets.
+
+#### 2b. Extend typed IR and validation
+
+- Represent associated calls and receiver access explicitly, not as arbitrary
+  Rust snippets or a method-name suffix added to a free-function signature.
+- Bind a constructor's owned result and allow later statements to reference that
+  value. Check owner type, argument types/counts and result compatibility.
+- Owned self consumes a value; a second use must fail before rendering. Shared
+  and mutable receiver calls must not consume it.
+- For this slice, receiver borrows last only for the call and methods cannot
+  return references. Do not confuse this bounded model with general lifetime or
+  stored-reference support, which belongs to milestone 3.
+- Acceptance: valid constructor/read/update/read/finish sequence renders and
+  compiles; wrong owner, missing receiver, duplicate move and reuse after finish
+  are rejected. Compare negative ownership fixtures against rustc diagnostics.
+
+#### 2c. Execute a method sequence end-to-end
+
+- Add a separate engine example and deterministic generation policy for a small
+  constructor/method sequence. Keep existing single-call search as a baseline.
+- Extend MIR export and instrumentation to the supported associated bodies;
+  exclude the runtime/generated test modules and preserve original block IDs.
+- Test per-test feedback for constructor, reader and mutator, not only that the
+  final Cargo command exits successfully. A mutating call must visibly affect
+  later behavior in the fixture, using fixture assertions as the test oracle.
+- Run and verify archived output without instrumentation, with no monitor files
+  or helper calls remaining. Preserve the user's original crate byte-for-byte.
+- Completion gate: the advertised constructor/read/update sequence is actually
+  generated, executed, measured and archived. Only then mark milestone 2 complete.
+
 ### 3. References and ownership
 
 Model borrow provenance and lifetimes/scopes explicitly; scalar Copy behavior
@@ -79,12 +151,28 @@ shared borrows, a mutable borrow after shared uses end, consuming a value, and
 rejected overlapping mutable/shared borrows and use-after-move. Compare those
 fixtures against rustc; the IR validator is not a replacement Rust borrow checker.
 
+Subdivide into shared references, exclusive mutable references, and then stored
+references/reborrows. Track the owning value, access mode, active uses and end of
+scope; reject dangling references and access after an owner has been moved.
+Obtain Copy/Clone facts from the compiler before relaxing the current conservative
+non-Copy treatment of structs. Do not assume every Copy type is freely mutable.
+Acceptance includes shared reads, mutation after shared uses end, overlapping
+mutable/shared access rejected, and an owner that outlives every generated borrow.
+Keep zero-copy/reference-return chains unsupported until their provenance and
+lifetime constraints can be validated and tested explicitly.
+
 ### 4. Generics and traits
 
 Resolve supported concrete instantiations using compiler facts and trait bounds,
 not textual substitutions. Start with one generic free function, then generic
 structs/impls. Include both satisfied and unsatisfied-bound fixtures and report
 unsupported constraints. Do not silently erase type parameters or lifetimes.
+
+First establish a finite catalog of supported concrete types/constructors. Then
+instantiate a generic free function with one type parameter, check its obligations,
+and only afterward add generic structs, impls and associated types. Bound the
+instantiation/search depth to avoid recursive constructor/type expansion.
+Record chosen concrete types in saved test programs so runs can be reproduced.
 
 ### 5. Search operators and DynaMOSA
 
@@ -94,6 +182,53 @@ random search under identical candidate budgets. Only then add dynamic target
 selection, non-dominated sorting and DynaMOSA's archive/selection logic.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
 reference operator cases captured from Java before retiring those components.
+
+Port in this order: scalar mutation; statement insertion/removal with dependency
+repair; constructor/callable and constant seeding; validated crossover; selection
+and non-dominated sorting; dynamic target activation and DynaMOSA. Add hard
+evaluation/length/time budgets and retain RNG state/seed semantics. A compiler
+rejection or timeout must be counted/reported, never retried indefinitely without
+consuming budget. Compare algorithms under the same budgets and record both
+coverage and failure/incomplete-feedback counts. Do not present the current batch
+random search as an evolutionary or branch-fitness-guided implementation.
+
+### Reference retirement gates (Java and old compiler)
+
+There are already no Java/Gradle/JDBC/Redis dependencies in the active workspace.
+The legacy Gradle dependency/build files, settings and JDK selector were removed;
+do not restore them to run the modern project. Remaining Java files are source
+references, not an alternate supported application.
+
+- After methods/ownership: capture required constructor, receiver and variable-use
+  rules in modern fixtures before pruning the corresponding legacy callable,
+  statement, variable and type-helper references. Check whether a retained
+  reference still needs that source to explain a later generic/operator case.
+- After generics/traits and instrumentation parity for the intended subset: remove
+  the old compiler source reference if no remaining acceptance case depends on it.
+- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures: remove the
+  remaining Java reference tree and legacy runtime/experiment adapters. Preserve
+  necessary research data separately from obsolete executable code.
+- For every removal: search active source, build/CI/editor configuration, docs and
+  tests for the old path; update links, run modern checks, and describe exactly
+  what was removed. Original source remains recoverable from Git; do not retain
+  duplicate hidden backup trees inside the repository or rewrite history again.
+
+### Test organization and regression gates
+
+- `crates/core/tests/test_case.rs` and `struct_case.rs`: typed program validation,
+  field checking, Copy scalars and conservative struct moves.
+- `crates/engine/tests/search.rs`: real Cargo execution, original-source integrity,
+  seeded reproducibility, failed-test exclusion, process-group timeout, IR output,
+  archive verification and compiler rejection of non-Copy reuse.
+- `compiler/driver/tests/smoke.rs`: compiler argument/sysroot handling, original
+  HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
+  Add focused associated-call fixtures rather than obscuring these existing cases
+  inside an ever-growing monolithic test. Extract shared test helpers only when
+  doing so preserves existing coverage and makes the new cases clearer.
+- Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
+  Re-run the primitive and struct CLI examples when generation/execution changes;
+  add a method example at 2c. Never equate a pure serialization snapshot with a
+  successful generated-code compilation and instrumented execution.
 
 ### Parallel work / limits
 
@@ -120,6 +255,13 @@ This is an open decision, not an instruction to replace PostgreSQL immediately.
 The legacy runtime also uses Redis for execution traces. Replacing PostgreSQL
 alone would not remove all server dependencies: trace transport/storage must be
 considered separately when implementing a fully serverless execution mode.
+
+Before scaling beyond small local runs, decide between an embedded database and
+versioned result files using concurrent writers, interrupted-run recovery,
+query/export needs and reproducibility as criteria. The current native file-backed
+prototype is not a final storage decision. Keep process-local runtime traces and
+long-lived experiment results as separate interfaces, so neither the compiler nor
+the search algorithm acquires a mandatory server dependency.
 
 ## Privacy and publication
 
