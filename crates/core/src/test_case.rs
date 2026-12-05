@@ -87,6 +87,15 @@ pub enum Output {
     /// A known callable whose return type is outside this first IR subset.
     /// It may be invoked, but the result cannot be bound or used as an argument.
     DiscardOnly,
+    /// The compiler proved this is a standard Result, whose payload is opaque.
+    ResultStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultExpectation {
+    Ok,
+    Err,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +130,11 @@ pub enum Statement {
         function: String,
         arguments: Vec<ValueId>,
         result: Option<ValueId>,
+    },
+    AssertResult {
+        function: String,
+        argument: ValueId,
+        expected: ResultExpectation,
     },
     AssociatedCall {
         function: String,
@@ -168,18 +182,50 @@ impl TestCase {
         input: String,
         signatures: &Signatures,
     ) -> Result<Self, String> {
+        Self::string_program(
+            input,
+            Statement::Call {
+                function: function.into(),
+                arguments: vec![ValueId(0)],
+                result: None,
+            },
+            8,
+            signatures,
+        )
+    }
+
+    pub fn from_checked_string_input(
+        function: &str,
+        input: String,
+        expected: ResultExpectation,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        Self::string_program(
+            input,
+            Statement::AssertResult {
+                function: function.into(),
+                argument: ValueId(0),
+                expected,
+            },
+            9,
+            signatures,
+        )
+    }
+
+    fn string_program(
+        input: String,
+        call: Statement,
+        schema_version: u32,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
         let program = Self {
-            schema_version: 8,
+            schema_version,
             statements: vec![
                 Statement::StringLiteral {
                     result: ValueId(0),
                     value: input,
                 },
-                Statement::Call {
-                    function: function.into(),
-                    arguments: vec![ValueId(0)],
-                    result: None,
-                },
+                call,
             ],
         };
         program.validate_with_structs(signatures, &Structs::new())?;
@@ -417,7 +463,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=8) {
+        if !matches!(self.schema_version, 1..=9) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -475,6 +521,21 @@ impl TestCase {
                         .ok_or_else(|| format!("statement {index}: unknown function {function}"))?;
                     self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
                     self.call_result(signature, *result, structs, index)?
+                }
+                Statement::AssertResult {
+                    function, argument, ..
+                } => {
+                    if self.schema_version < 9 || !valid_path(function) {
+                        return Err(format!(
+                            "statement {index}: result assertions require IR v9 and a valid callable path"
+                        ));
+                    }
+                    let signature = signatures
+                        .get(function)
+                        .filter(|signature| signature.output == Output::ResultStatus && signature.parameters == [ValueType::Str])
+                        .ok_or_else(|| format!("statement {index}: {function} must accept a string and return a standard Result"))?;
+                    self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
                 }
                 Statement::GenericCall {
                     function,
@@ -771,6 +832,20 @@ impl TestCase {
                 }
                 Statement::StringLiteral { result, value } => {
                     text.push_str(&format!("let value_{}: &str = {value:?};\n", result.0));
+                }
+                Statement::AssertResult {
+                    function,
+                    argument,
+                    expected,
+                } => {
+                    let variant = match expected {
+                        ResultExpectation::Ok => "Ok",
+                        ResultExpectation::Err => "Err",
+                    };
+                    text.push_str(&format!(
+                        "assert!(matches!(crate::{function}(value_{}), ::core::result::Result::{variant}(_)), \"{function}: expected {variant}\");\n",
+                        argument.0
+                    ));
                 }
                 Statement::Call {
                     function,

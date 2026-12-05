@@ -143,6 +143,58 @@ fn cli_uses_function_corpora_without_replacing_other_parsers() {
 }
 
 #[test]
+fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
+    let fixture = Fixture::new(
+        "pub fn parse(input: &str) -> Result<(), ()> { if input.is_empty() { Err(()) } else { Ok(()) } }",
+    );
+    let corpus = fixture.0.join("checks.json");
+    let run = |name, samples, checks: serde_json::Value| {
+        fs::write(&corpus, serde_json::to_vec(&checks).unwrap()).unwrap();
+        let output = fixture.0.join(name);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+            .args(["search", "--crate"])
+            .arg(fixture.0.join("input"))
+            .arg("--output")
+            .arg(&output)
+            .args(["--samples", samples, "--parser-corpus"])
+            .arg(&corpus)
+            .output()
+            .unwrap();
+        (output, result)
+    };
+    let checks = serde_json::json!({"parse": [
+        {"input": "1s", "expect": "ok"},
+        {"input": "2s", "expect": "ok"},
+        {"input": "", "expect": "err"}
+    ]});
+    let (output, result) = run("correct", "3", checks.clone());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let archive = fs::read_to_string(output.join("generated-tests/src/lib.rs")).unwrap();
+    assert_eq!(archive.matches("::core::result::Result::Ok").count(), 2);
+    assert_eq!(archive.matches("::core::result::Result::Err").count(), 1);
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("3 passed; 0 failed"));
+
+    let (output, result) = run("budget", "2", checks);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("provides 2"));
+    assert!(!output.join("evaluations.json").exists());
+    let (output, result) = run(
+        "wrong",
+        "1",
+        serde_json::json!({"parse": [{"input": "", "expect": "ok"}]}),
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("expected Ok"));
+    assert!(output.join("evaluations.json").exists());
+    assert!(!output.join("summary.json").exists());
+}
+
+#[test]
 fn nested_parser_with_opaque_result_generates_and_replays_string_tests() {
     let fixture = Fixture::new(
         r#"

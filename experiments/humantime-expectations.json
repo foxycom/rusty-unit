@@ -1,0 +1,14 @@
+{
+  "date::parse_rfc3339": [
+    {"input": "2024-02-29T00:00:00Z", "expect": "ok"},
+    {"input": "2023-02-29T00:00:00Z", "expect": "err"}
+  ],
+  "date::parse_rfc3339_weak": [
+    {"input": "2024-02-29 12:34:56", "expect": "ok"},
+    {"input": "2024-13-01 12:34:56", "expect": "err"}
+  ],
+  "duration::parse_duration": [
+    {"input": "1h 30m", "expect": "ok"},
+    {"input": "1x", "expect": "err"}
+  ]
+}

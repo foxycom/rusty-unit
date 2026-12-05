@@ -117,6 +117,7 @@ impl Statement {
     pub fn call_path(&self) -> Option<Cow<'_, str>> {
         match self {
             Self::Call { function, .. }
+            | Self::AssertResult { function, .. }
             | Self::GenericCall { function, .. }
             | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
             Self::GenericAssociatedCall {
@@ -137,7 +138,7 @@ impl Statement {
             | Self::GenericCall { result, .. }
             | Self::AssociatedCall { result, .. }
             | Self::GenericAssociatedCall { result, .. } => *result,
-            Self::BeginScope | Self::EndScope => None,
+            Self::BeginScope | Self::EndScope | Self::AssertResult { .. } => None,
         }
     }
 
@@ -163,6 +164,7 @@ impl Statement {
                 arguments.iter().any(|id| values.contains(id))
             }
             Self::Borrow { source, .. } => values.contains(source),
+            Self::AssertResult { argument, .. } => values.contains(argument),
             Self::BeginScope
             | Self::EndScope
             | Self::Literal { .. }
@@ -177,6 +179,7 @@ impl Statement {
         };
         match self {
             Self::Literal { result, .. } | Self::StringLiteral { result, .. } => shift(result)?,
+            Self::AssertResult { argument, .. } => shift(argument)?,
             Self::Borrow { result, source, .. } => {
                 shift(result)?;
                 shift(source)?;

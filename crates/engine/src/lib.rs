@@ -18,7 +18,8 @@ use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
 use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::mir_model::Analysis;
 use rusty_unit_core::test_case::{
-    Field, Output, Signature, Signatures, Statement, StructDefinition, Structs, TestCase, ValueType,
+    Field, Output, ResultExpectation, Signature, Signatures, Statement, StructDefinition, Structs,
+    TestCase, ValueType,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -101,6 +102,8 @@ pub struct Candidate {
     pub arguments: Vec<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub string_argument: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_result: Option<ResultExpectation>,
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
@@ -233,7 +236,7 @@ pub fn search_with_options(
         return Err("samples must be 1..10000 and timeout-seconds 1..3600".into());
     }
     let input = config.input.canonicalize().map_err(|e| e.to_string())?;
-    let corpus: BTreeMap<String, Vec<String>> = options
+    let mut corpus: BTreeMap<String, Vec<seeding::ParserInput>> = options
         .parser_corpus
         .as_ref()
         .map(|path| {
@@ -533,11 +536,23 @@ pub fn search_with_options(
             return Err("analysis source is outside the crate copy".into());
         }
         let layout = vec![ValueType::Str];
+        let checked = corpus
+            .get(name)
+            .is_some_and(|inputs| inputs.iter().any(seeding::ParserInput::is_checked));
+        if checked && !mir.result_string_targets.contains(name) {
+            return Err(format!(
+                "parser corpus target {name} must return a standard Result to use an expectation"
+            ));
+        }
         signatures.insert(
             name.clone(),
             Signature {
                 parameters: layout.clone(),
-                output: Output::DiscardOnly,
+                output: if checked {
+                    Output::ResultStatus
+                } else {
+                    Output::DiscardOnly
+                },
             },
         );
         functions.push(Callable {
@@ -703,18 +718,28 @@ pub fn search_with_options(
         );
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
-    for (name, inputs) in &corpus {
-        if !functions
-            .iter()
-            .any(|target| target.name == *name && target.layout.as_slice() == [ValueType::Str])
-        {
+    for (name, inputs) in &mut corpus {
+        let Some(index) = functions.iter().position(|target| {
+            target.name == *name && target.layout.as_slice() == [ValueType::Str]
+        }) else {
             return Err(format!(
                 "parser corpus target {name} is not an eligible string parser"
             ));
-        }
+        };
         if inputs.is_empty() {
             return Err(format!("parser corpus target {name} has no inputs"));
         }
+        let visits = config
+            .samples
+            .saturating_sub(index)
+            .div_ceil(functions.len());
+        let checks = inputs.iter().filter(|input| input.is_checked()).count();
+        if checks > visits {
+            return Err(format!(
+                "parser corpus target {name} needs {checks} checked visits but the sample budget provides {visits}"
+            ));
+        }
+        inputs.sort_by_key(|input| !input.is_checked());
     }
     if options.parser_corpus.is_some() {
         write_json(&output.join("parser-corpus.json"), &json!(corpus))?;
@@ -824,13 +849,16 @@ pub fn search_with_options(
         let id = index as u64 + 1;
         let target_index = index % functions.len();
         let visit = index / functions.len();
-        let string_argument = (target.layout.as_slice() == [ValueType::Str]).then(|| {
-            seeding::parser_input(
+        let (string_argument, expected_result) = if target.layout.as_slice() == [ValueType::Str] {
+            let (input, expected) = seeding::parser_input(
                 corpus.get(&target.name).map(Vec::as_slice),
                 config.seed,
                 visit,
-            )
-        });
+            );
+            (Some(input), expected)
+        } else {
+            (None, None)
+        };
         let callable_seed = callable_seeds
             .get(target_index)
             .and_then(Option::as_ref)
@@ -878,11 +906,16 @@ pub fn search_with_options(
             None
         };
         let (program, arguments, parent_id) = if let Some(input) = string_argument {
-            (
-                TestCase::from_string_input(&target.name, input.into(), &signatures)?,
-                Vec::new(),
-                None,
-            )
+            let program = match expected_result {
+                Some(expected) => TestCase::from_checked_string_input(
+                    &target.name,
+                    input.into(),
+                    expected,
+                    &signatures,
+                )?,
+                None => TestCase::from_string_input(&target.name, input.into(), &signatures)?,
+            };
+            (program, Vec::new(), None)
         } else if let Some(parent_index) = parent_index {
             let parent = &candidates[parent_index];
             let parent_program = &programs[parent_index].program;
@@ -977,6 +1010,7 @@ pub fn search_with_options(
             function: target.name.clone(),
             arguments,
             string_argument: string_argument.map(str::to_owned),
+            expected_result,
             source: target
                 .source
                 .strip_prefix(&work)
@@ -1041,6 +1075,20 @@ pub fn search_with_options(
     let mut archive_ids = dynamic
         .as_ref()
         .map_or_else(BTreeSet::new, dynamosa::DynamicSearch::representatives);
+    for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
+        if let Some(expected) = candidate.expected_result {
+            if case.outcome != evaluation::CaseOutcome::Passed {
+                return Err(format!(
+                    "parser check for {} with input {:?} did not pass (expected {expected:?}, case_{}); inspect {}",
+                    candidate.function,
+                    candidate.string_argument.as_deref().unwrap_or_default(),
+                    candidate.id,
+                    output.join("evaluations.json").display(),
+                ));
+            }
+            archive_ids.insert(candidate.id);
+        }
+    }
     let mut covered: BTreeSet<_> = evaluations
         .cases
         .iter()
@@ -1138,11 +1186,12 @@ impl ProgramCatalogs<'_> {
             .signatures
             .iter()
             .filter(|(_, signature)| {
-                signature.parameters.iter().all(|ty| match ty {
-                    ValueType::GenericStruct(_) => schema_version >= 6,
-                    ValueType::Str => schema_version >= 8,
-                    _ => true,
-                })
+                (schema_version >= 9 || signature.output != Output::ResultStatus)
+                    && signature.parameters.iter().all(|ty| match ty {
+                        ValueType::GenericStruct(_) => schema_version >= 6,
+                        ValueType::Str => schema_version >= 8,
+                        _ => true,
+                    })
             })
             .collect();
         let mut ir = json!({

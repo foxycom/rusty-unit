@@ -2,12 +2,44 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use rusty_unit_core::associated::MethodSignatures;
-use rusty_unit_core::test_case::{FactoryInput, Signature, Structs, ValueType};
+use rusty_unit_core::test_case::{FactoryInput, ResultExpectation, Signature, Structs, ValueType};
+use serde::{Deserialize, Serialize};
 
 use crate::{Random, scalar_layout};
 
-/// Bounded, deterministic seeds for text parsers. These are inputs, not oracles.
-pub(super) fn parser_input(inputs: Option<&[String]>, seed: u64, visit: usize) -> &str {
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum ParserInput {
+    Plain(String),
+    Checked(CheckedInput),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckedInput {
+    input: String,
+    expect: ResultExpectation,
+}
+
+impl ParserInput {
+    pub(super) fn is_checked(&self) -> bool {
+        matches!(self, Self::Checked(_))
+    }
+
+    fn case(&self) -> (&str, Option<ResultExpectation>) {
+        match self {
+            Self::Plain(input) => (input, None),
+            Self::Checked(case) => (&case.input, Some(case.expect)),
+        }
+    }
+}
+
+/// Run configured checks once, before sampling additional strings.
+pub(super) fn parser_input(
+    inputs: Option<&[ParserInput]>,
+    seed: u64,
+    visit: usize,
+) -> (&str, Option<ResultExpectation>) {
     const CORPUS: &[&str] = &[
         "",
         " ",
@@ -40,10 +72,16 @@ pub(super) fn parser_input(inputs: Option<&[String]>, seed: u64, visit: usize) -
         "line\nbreak",
         "\0",
     ];
-    let index = |len| ((seed % len as u64) as usize + visit) % len;
-    match inputs {
-        Some(inputs) => &inputs[index(inputs.len())],
-        None => CORPUS[index(CORPUS.len())],
+    let inputs = inputs.unwrap_or_default();
+    let (checked, plain) = inputs.split_at(inputs.partition_point(ParserInput::is_checked));
+    if let Some(case) = checked.get(visit) {
+        return case.case();
+    }
+    let index = |len| ((seed % len as u64) as usize + visit - checked.len()) % len;
+    if plain.is_empty() {
+        (CORPUS[index(CORPUS.len())], None)
+    } else {
+        plain[index(plain.len())].case()
     }
 }
 

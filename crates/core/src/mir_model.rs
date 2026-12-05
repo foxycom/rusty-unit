@@ -17,6 +17,9 @@ pub struct Analysis {
     /// Compiler-checked paths accepting exactly one shared string slice.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub string_targets: BTreeSet<String>,
+    /// String targets returning the standard Rust Result type.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub result_string_targets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]

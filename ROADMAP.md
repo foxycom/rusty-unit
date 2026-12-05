@@ -438,6 +438,12 @@ in `date::parse_rfc3339_weak`, no previously covered block was lost, and all
 28 archived tests passed uninstrumented replay. The built-in corpus remains
 the default for unlisted parser paths.
 
+The [explicit expectations](experiments/humantime-expectations.json) verify
+six documented success/error cases across the three parsers on the unchanged
+release. All six were exported and replayed without instrumentation. Payload
+value checks are not part of this slice; passing explicit checks are retained
+even without additional coverage, and failed checks stop the run.
+
 ## Deferred decision: serverless experiment storage
 
 Revisit whether PostgreSQL is necessary for experiment execution. The desired

@@ -134,7 +134,7 @@ pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, Str
 
 /// Native parser discovery does not need to represent a discarded return type
 /// in the legacy HIR wire format.
-pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, String)> {
+pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, String, bool)> {
     let (def_id, sig) = checked_function(tcx, item).ok()?;
     let [argument] = sig.inputs() else {
         return None;
@@ -158,7 +158,13 @@ pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String,
         }
         parent = tcx.opt_parent(module);
     }
-    Some((tcx.def_path_str(def_id), source_path(tcx, item.span).ok()?))
+    let returns_result = matches!(sig.output().kind(), TyKind::Adt(def, _)
+        if tcx.is_diagnostic_item(rustc_span::sym::Result, def.did()));
+    Some((
+        tcx.def_path_str(def_id),
+        source_path(tcx, item.span).ok()?,
+        returns_result,
+    ))
 }
 
 pub(crate) fn checked_function<'tcx>(
