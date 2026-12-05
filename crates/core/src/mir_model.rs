@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graph::ControlDependence;
@@ -9,6 +11,9 @@ pub struct Analysis {
     pub compiler: String,
     pub mir_stage: String,
     pub functions: Vec<Function>,
+    /// MIR schema 2: resolved i32 comparison operands keyed by callable path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comparison_constants: BTreeMap<String, Vec<i32>>,
 }
 
 #[derive(Deserialize, Serialize)]

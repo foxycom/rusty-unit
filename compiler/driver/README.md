@@ -228,6 +228,13 @@ and CFG edges labeled as `normal`, `unwind`, or `imaginary`. Statements and raw
 terminator text are diagnostic compiler output, not a stable parsing interface.
 This new MIR schema is not yet the legacy Java CDG serialization format.
 
+With `RU_MIR_COMPARISON_CONSTANTS=1`, MIR schema 2 adds an optional
+`comparison_constants` map from callable paths to sorted, unique `i32` values.
+Values come from already resolved constant operands of recognized comparisons
+feeding boolean switches; unresolved constants, other integer types, and integer
+`match` arms are not exported. A function without matching operands has no entry.
+Without that flag the driver still writes schema 1.
+
 Control dependence is computed separately over entry-reachable **normal** edges,
 excluding cleanup and imaginary flow. Multiple terminal blocks share a virtual
 exit. Post-dominance is termination-insensitive (finite paths to that exit), and

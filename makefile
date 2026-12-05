@@ -3,7 +3,7 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
@@ -22,6 +22,15 @@ mutation-example: engine
 			--crate crates/engine/examples/toy --output "$$run_root/$$algorithm" --seed 42 --samples 64 || exit $$?; \
 	done && \
 	printf 'Summaries: %s/{random-search,scalar-mutation,structural-mutation}/summary.json\n' "$$run_root"
+
+seeding-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/seeding-example.XXXXXX") && \
+	for algorithm in random-search constant-seeding; do \
+		printf '%s (seed 42, 12 candidates): ' "$$algorithm"; \
+		./compiler/driver/target/debug/rusty-unit search --algorithm "$$algorithm" \
+			--crate crates/engine/examples/constant-seeding --output "$$run_root/$$algorithm" --seed 42 --samples 12 || exit $$?; \
+	done && \
+	printf 'Summaries: %s/{random-search,constant-seeding}/summary.json\n' "$$run_root"
 
 driver:
 	cargo build --locked -p rusty-unit-driver

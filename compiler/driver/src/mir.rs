@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use rustc_middle::mir::{Body, TerminatorKind, UnwindAction};
+use rustc_middle::mir::{Body, Operand, TerminatorKind, UnwindAction};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Pos;
 use rustc_span::def_id::LOCAL_CRATE;
@@ -12,6 +12,7 @@ use rusty_unit_core::mir_model::{self as model, Block, Edge, EdgeKind, SourceLoc
 pub struct Options {
     pub output: PathBuf,
     pub crate_name: String,
+    comparison_constants: bool,
 }
 
 impl Options {
@@ -22,12 +23,15 @@ impl Options {
         Ok(Some(Self {
             output,
             crate_name: crate::output::crate_name()?,
+            comparison_constants: std::env::var("RU_MIR_COMPARISON_CONSTANTS").as_deref()
+                == Ok("1"),
         }))
     }
 
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
         let mut functions = Vec::new();
         let mut ids = BTreeSet::new();
+        let mut comparison_constants = BTreeMap::new();
         let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
             let function = crate::hir::function(tcx, item).ok()?;
@@ -97,8 +101,31 @@ impl Options {
             if !ids.insert(trace_id) {
                 return Err("trace ID collision".into());
             }
+            let branches = crate::branch::collect(tcx, body);
+            if self.comparison_constants {
+                let values: BTreeSet<_> = branches
+                    .iter()
+                    .filter_map(|branch| branch.comparison.as_ref())
+                    .flat_map(|comparison| [&comparison.left, &comparison.right])
+                    .filter_map(|operand| {
+                        let Operand::Constant(constant) = operand else {
+                            return None;
+                        };
+                        if constant.const_.ty() != tcx.types.i32 {
+                            return None;
+                        }
+                        constant
+                            .const_
+                            .try_to_scalar_int()
+                            .map(|value| value.to_i32())
+                    })
+                    .collect();
+                if !values.is_empty() {
+                    comparison_constants.insert(name.clone(), values.into_iter().collect());
+                }
+            }
             functions.push(model::Function {
-                branches: crate::branch::collect(tcx, body)
+                branches: branches
                     .into_iter()
                     .map(|branch| model::Branch {
                         block: branch.block.as_usize(),
@@ -132,11 +159,12 @@ impl Options {
         }
         functions.sort_by(|left, right| left.name.cmp(&right.name));
         let analysis = model::Analysis {
-            schema_version: 1,
+            schema_version: if self.comparison_constants { 2 } else { 1 },
             name: tcx.crate_name(LOCAL_CRATE).to_string(),
             compiler: env!("RUSTY_UNIT_RUSTC_VERSION").into(),
             mir_stage: "optimized_mir".into(),
             functions,
+            comparison_constants,
         };
         crate::output::write(
             &self.output,

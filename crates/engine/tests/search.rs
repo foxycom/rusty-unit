@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "search/mutation.rs"]
 mod mutation;
+#[path = "search/seeding.rs"]
+mod seeding;
 
 #[path = "search/borrows.rs"]
 mod borrows;

@@ -2,6 +2,7 @@
 
 mod methods;
 mod mutation;
+mod seeding;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -33,6 +34,7 @@ pub struct Config {
 pub enum Algorithm {
     #[default]
     RandomSearch,
+    ConstantSeeding,
     ScalarMutation,
     StructuralMutation,
 }
@@ -41,6 +43,7 @@ impl Algorithm {
     pub fn name(self) -> &'static str {
         match self {
             Self::RandomSearch => "random-search",
+            Self::ConstantSeeding => "constant-seeding",
             Self::ScalarMutation => "scalar-mutation",
             Self::StructuralMutation => "structural-mutation",
         }
@@ -53,10 +56,11 @@ impl std::str::FromStr for Algorithm {
     fn from_str(name: &str) -> Result<Self> {
         match name {
             "random-search" => Ok(Self::RandomSearch),
+            "constant-seeding" => Ok(Self::ConstantSeeding),
             "scalar-mutation" => Ok(Self::ScalarMutation),
             "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search, scalar-mutation or structural-mutation"
+                "unknown algorithm {name}; use random-search, constant-seeding, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -276,20 +280,20 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     let methods_path = output.join("associated.json");
     let generic_path = output.join("generic.json");
     let mir_path = output.join("mir.json");
-    runner.run(
-        "analysis",
-        &["check", "--offline", "--lib"],
-        &[
-            ("RU_CRATE_NAME", crate_name.clone()),
-            ("RU_HIR_OUTPUT", hir_path.display().to_string()),
-            ("RU_ASSOCIATED_OUTPUT", methods_path.display().to_string()),
-            ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
-            ("RU_MIR_OUTPUT", mir_path.display().to_string()),
-        ],
-    )?;
+    let mut analysis_env = vec![
+        ("RU_CRATE_NAME", crate_name.clone()),
+        ("RU_HIR_OUTPUT", hir_path.display().to_string()),
+        ("RU_ASSOCIATED_OUTPUT", methods_path.display().to_string()),
+        ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
+        ("RU_MIR_OUTPUT", mir_path.display().to_string()),
+    ];
+    if algorithm == Algorithm::ConstantSeeding {
+        analysis_env.push(("RU_MIR_COMPARISON_CONSTANTS", "1".into()));
+    }
+    runner.run("analysis", &["check", "--offline", "--lib"], &analysis_env)?;
     let hir: Value = read_json(&hir_path)?;
     let mir: Analysis = read_json(&mir_path)?;
-    if mir.schema_version != 1 || mir.name != crate_name {
+    if !matches!(mir.schema_version, 1 | 2) || mir.name != crate_name {
         return Err("incompatible MIR analysis".into());
     }
     let bodies: BTreeMap<_, _> = mir.functions.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -588,10 +592,29 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     let mut programs: Vec<SavedProgram> = Vec::with_capacity(config.samples);
     let mut schema_version = 2;
     let mut rendered = BTreeMap::new();
+    let seeds: Vec<_> = if algorithm == Algorithm::ConstantSeeding && mir.schema_version == 2 {
+        functions
+            .iter()
+            .map(|target| {
+                let constants = target
+                    .expected_calls()
+                    .iter()
+                    .filter_map(|call| mir.comparison_constants.get(call))
+                    .flatten()
+                    .copied();
+                seeding::ConstantSeeds::new(&target.layout, constants)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
         let id = index as u64 + 1;
         let type_argument = generics.get(&target.name).map(|entry| entry.type_argument);
-        let parent_index = if algorithm != Algorithm::RandomSearch {
+        let parent_index = if matches!(
+            algorithm,
+            Algorithm::ScalarMutation | Algorithm::StructuralMutation
+        ) {
             index.checked_sub(functions.len())
         } else {
             None
@@ -634,7 +657,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 (program, arguments, parent_id)
             }
         } else {
-            let arguments: Vec<_> = target
+            let mut arguments: Vec<_> = target
                 .layout
                 .iter()
                 .map(|ty| {
@@ -645,6 +668,9 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                     }
                 })
                 .collect();
+            if let Some(seeds) = seeds.get(index % functions.len()) {
+                seeds.apply(index / functions.len(), &mut arguments);
+            }
             let program = if type_argument.is_some() {
                 TestCase::from_generic_inputs(&target.name, &arguments, &generics)?
             } else if target.method_chain.is_empty() {
@@ -1053,6 +1079,7 @@ impl Runner {
             .env_remove("RU_ASSOCIATED_OUTPUT")
             .env_remove("RU_GENERIC_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
+            .env_remove("RU_MIR_COMPARISON_CONSTANTS")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
             .env_remove("RU_TRACE_FILE")

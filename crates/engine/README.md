@@ -49,9 +49,27 @@ seconds) applies separately to each Cargo stage. On macOS/Linux, timeouts termin
 the entire stage process group, including test executables. This executes real
 crate code and is not a security sandbox. Windows execution is not supported yet.
 
+### Constant seeding
+
+`--algorithm constant-seeding` requests MIR schema 2 to read resolved `i32`
+constants from supported branch comparisons. Each target uses only the constants
+from its own body or selected method sequence. Every other visit tries one
+constant in one `i32` input slot, rotating through the slots. Exact constants
+come first in sorted order, then their distinct, representable neighbors
+(`value - 1` and `value + 1`). The remaining inputs use the same RNG draws as
+random search. Targets without usable constants or `i32` slots, exhausted pools,
+and older drivers emitting MIR schema 1 use ordinary random sampling.
+
+The mode does not infer a comparison's corresponding parameter, solve constraints,
+or use execution feedback to select inputs. Seeded candidates consume the same
+budget as random candidates and use the same validation, execution, and archive
+replay. Test-case IR and summary schemas are unchanged. Run `make seeding-example`
+to compare both modes on a rare equality branch with the same seed and budget.
+
 ## Run directory
 
-- `hir.json`, `mir.json`: fresh analysis of the unmodified copy.
+- `hir.json`, `mir.json`: fresh analysis of the unmodified copy. The opt-in
+  seeding run's MIR can include per-callable `comparison_constants`.
 - `associated.json`: separate versioned catalog of supported inherent calls.
   An older driver that does not write this file can still run the free-function baseline.
 - `generic.json`: separate versioned catalog of compiler-approved generic
