@@ -377,15 +377,15 @@ reference components as their rules are captured by modern tests; see `legacy/RE
 
 ## Using RustyUnit on other crates
 
-The CLI can analyze, generate and replay tests for a local standalone library
-with supported signatures, cached registry dependencies and explicitly selectable
+The CLI can analyze, generate and replay tests for a standalone library or one
+selected workspace member, with supported signatures, cached registry
+dependencies, contained local path dependencies, and explicitly selectable
 Cargo features. It reuses the copied lockfile for analysis, execution and replay
 without updating it. Driver-only HIR/MIR export can be used separately from
 generation. For broader use, prioritize:
 
-1. Select the Cargo package/library explicitly in a workspace. Registry
-   dependencies and feature selection for standalone libraries are covered;
-   extend to workspace members and local path dependencies next.
+1. Workspace package selection and contained local paths are implemented.
+   Keep binary targets and primary build scripts as separate extensions.
 2. Expand callable discovery and typed inputs against a real target crate.
    Report which APIs were skipped and why before expanding generation policy.
 3. Make verified test modules easy to import into the original crate. Keep

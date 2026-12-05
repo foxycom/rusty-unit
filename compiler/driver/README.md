@@ -110,6 +110,9 @@ RUSTC_WRAPPER=/absolute/path/to/rusty-unit/compiler/driver/target/debug/rusty-un
 - `RU_CRATE_NAME` is the rustc crate identifier (usually the Cargo package name
   with hyphens replaced by underscores). Only this crate is exported; dependencies
   and test-harness builds are excluded.
+- The engine also sets `RU_PACKAGE_DIR` to the selected copied package directory
+  so that even a workspace dependency with the same rustc crate name is not
+  analyzed or instrumented.
 - Without any analysis/instrumentation options, the driver is a pass-through wrapper.
 - Cargo must actually invoke rustc for the export to run. When its build is cached,
   use `cargo +nightly-2026-12-04 clean -p my-crate` before requesting a fresh export.

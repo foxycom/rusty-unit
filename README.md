@@ -40,9 +40,11 @@ constant seeding.
 VS Code loads the root workspace; matching tasks are in
 `.vscode/tasks.json`.
 
-The engine supports dependency-free standalone libraries, crate-root free
-functions with i32 or supported public struct parameters, and bounded inherent
-method sequences on those structs. It also checks scalar instantiations of
+The engine targets standalone libraries or a selected workspace member with
+cached registry or contained local dependencies. It generates tests for
+crate-root free functions with i32 or supported public struct parameters,
+public parsers taking one `&str`, and bounded inherent method sequences.
+It also checks scalar instantiations of
 simple generic free functions and constructs concrete generic named structs
 for supported by-value consumers and inherent method sequences. Try
 `make struct-example`, `make method-example`, `make borrow-example`,

@@ -195,6 +195,137 @@ fn parser_expectations_keep_same_coverage_checks_and_report_mismatches() {
 }
 
 #[test]
+fn cli_selects_workspace_library_with_a_local_same_name_dependency() {
+    let fixture = Fixture::new("");
+    let input = fixture.0.join("input");
+    let app = input.join("app");
+    let support = input.join("support");
+    for package in [&app, &support] {
+        fs::create_dir_all(package.join("src")).unwrap();
+    }
+    let root_manifest = "[workspace]\nmembers = [\"app\", \"support\"]\ndefault-members = [\"support\"]\nresolver = \"3\"\n";
+    fs::write(input.join("Cargo.toml"), root_manifest).unwrap();
+    fs::write(
+        app.join("Cargo.toml"),
+        r#"
+[package]
+name = "app-fixture"
+version = "0.1.0"
+edition = "2024"
+[lib]
+name = "shared_name"
+[features]
+selected = []
+[dependencies]
+support = { package = "support-fixture", path = "../support" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        support.join("Cargo.toml"),
+        r#"
+[package]
+name = "support-fixture"
+version = "0.1.0"
+edition = "2024"
+[lib]
+name = "shared_name"
+"#,
+    )
+    .unwrap();
+    let app_source = r#"
+#[cfg(not(feature = "selected"))]
+compile_error!("selection must preserve the member's feature");
+pub fn target(x: i32) -> i32 { support::helper(x) }
+"#;
+    let support_source = "pub fn helper(x: i32) -> i32 { x.saturating_add(1) }";
+    fs::write(app.join("src/lib.rs"), app_source).unwrap();
+    fs::write(support.join("src/lib.rs"), support_source).unwrap();
+
+    let output = fixture.0.join("workspace");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+        .args(["search", "--crate"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .args([
+            "--package",
+            "app-fixture",
+            "--features",
+            "selected",
+            "--samples",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(output.join("mir.json")).unwrap()).unwrap();
+    assert_eq!(analysis.name, "shared_name");
+    assert_eq!(
+        analysis
+            .functions
+            .iter()
+            .map(|body| body.name.as_str())
+            .collect::<Vec<_>>(),
+        ["target"]
+    );
+    assert!(output.join("generated-tests/app/src/lib.rs").exists());
+    assert!(!output.join("crate/support/src/rusty_monitor.rs").exists());
+    assert_eq!(
+        fs::read_to_string(output.join("crate/support/src/lib.rs")).unwrap(),
+        support_source
+    );
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("rusty_tests::case_1 ... ok"));
+    assert_eq!(
+        fs::read_to_string(app.join("src/lib.rs")).unwrap(),
+        app_source
+    );
+    assert_eq!(
+        fs::read_to_string(input.join("Cargo.toml")).unwrap(),
+        root_manifest
+    );
+    assert!(!input.join("Cargo.lock").exists());
+    assert!(!input.join("target").exists());
+}
+
+#[test]
+fn workspace_does_not_follow_absolute_path_dependencies_outside_copy() {
+    let fixture = Fixture::new("pub fn target(x: i32) -> i32 { dep::helper(x) }");
+    let external = fixture.0.join("external");
+    fs::create_dir_all(external.join("src")).unwrap();
+    fs::write(
+        external.join("Cargo.toml"),
+        "[workspace]\n[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        external.join("src/lib.rs"),
+        "pub fn helper(x: i32) -> i32 { x }",
+    )
+    .unwrap();
+    let path = fixture.0.join("input/Cargo.toml");
+    let mut manifest = fs::read_to_string(&path).unwrap();
+    manifest.push_str(&format!(
+        "\n[dependencies]\ndep = {{ path = {:?} }}\n",
+        external
+    ));
+    fs::write(path, manifest).unwrap();
+    let error = search(fixture.config("outside")).unwrap_err();
+    assert!(
+        error.contains("path dependency must be inside the copied workspace"),
+        "{error}"
+    );
+    assert!(!fixture.0.join("outside/analysis.stdout").exists());
+    assert!(!external.join("target").exists());
+}
+
+#[test]
 fn nested_parser_with_opaque_result_generates_and_replays_string_tests() {
     let fixture = Fixture::new(
         r#"

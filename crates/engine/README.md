@@ -25,8 +25,23 @@ source crate; neither existing runs nor original source files are overwritten.
 
 ## Scope
 
-The engine supports one standalone Cargo package with a library target. It uses
-the package's default Cargo features unless you pass `--no-default-features`.
+The engine targets one Cargo library at a time. Point `--crate` at the package
+directory or the workspace root; when there are multiple members, pass
+`--package NAME` with the selected package's Cargo name. For example:
+
+```sh
+compiler/driver/target/debug/rusty-unit search \
+  --crate /absolute/path/to/workspace --package my-library \
+  --output /existing/parent/new-run-directory
+```
+
+The engine resolves and locks the copied workspace as Cargo normally would,
+but analyzes, instruments and replays only the selected library. Local path
+dependencies must be inside the copied workspace. Archived module paths are
+relative to the workspace root, for example `generated-tests/my-library/src/lib.rs`.
+
+The engine uses the package's default Cargo features unless you pass
+`--no-default-features`.
 Use `--features feature_a,feature_b` to enable features explicitly. Resolution,
 analysis, instrumented execution and replay all use the same feature flags;
 the resolved features are recorded in `dependencies.stdout` when you override
@@ -34,19 +49,20 @@ defaults or specify features. The engine accepts registry dependencies already
 in the local Cargo cache. Prepare dependencies with `cargo fetch --locked` from
 the source package when it ships a lockfile; otherwise use `cargo fetch`.
 RustyUnit itself runs Cargo offline. It reuses the copied lockfile without
-updating it, or resolves one offline in the copy if none exists. The driver
-wraps only the workspace package, not its registry dependencies.
+updating it, or resolves one offline in the copy if none exists. Registry
+dependencies are built normally; only the selected library is instrumented.
 
-Multi-package workspaces, path and Git dependencies (including overrides),
-primary build scripts and proc-macro targets, symlinks and special files are
-not yet supported. It generates calls to
+Git dependencies, paths outside the supplied root, primary build scripts,
+binary-only and proc-macro targets, symlinks and special files are not yet
+supported. It generates calls to
 crate-root free functions with `i32` or supported named struct arguments. Structs
 must be non-generic, crate-root declarations with public i32/bool fields in the
 library source file. Each is freshly constructed and passed once by value.
 Other parameter types and statically detected nonterminating regions are skipped.
 The parser mode additionally handles public free functions with exactly one
 shared `&str` argument, including callable paths in modules. The result is
-discarded, including opaque types such as `Result<Duration, Error>`.
+discarded unless a configured check asserts the variant of a standard
+`Result`; opaque payloads such as `Duration` are never bound.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple

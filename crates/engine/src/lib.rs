@@ -45,6 +45,7 @@ pub struct CargoFeatures {
 pub struct SearchOptions {
     pub cargo_features: CargoFeatures,
     pub parser_corpus: Option<PathBuf>,
+    pub package: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,6 +274,7 @@ pub fn search_with_options(
         output: output.clone(),
         driver,
         cargo_features: options.cargo_features,
+        selected: None,
         timeout: Duration::from_secs(config.timeout_seconds),
         stage: 0,
     };
@@ -308,21 +310,50 @@ pub fn search_with_options(
     let packages = metadata["packages"]
         .as_array()
         .ok_or("invalid Cargo metadata")?;
-    let [package] = packages.as_slice() else {
-        return Err("engine requires a single standalone Cargo package".into());
-    };
-    let dependencies = package["dependencies"]
-        .as_array()
-        .ok_or("invalid dependencies")?;
-    if dependencies
-        .iter()
-        .any(|dependency| !is_registry_source(&dependency["source"]))
-    {
-        return Err(
-            "only registry dependencies are supported; path and git dependencies are not supported"
-                .into(),
-        );
+    if metadata["workspace_root"].as_str().map(Path::new) != Some(work.as_path()) {
+        return Err("--crate must point to the copied workspace root".into());
     }
+    let package = match options.package.as_deref() {
+        Some(name) => packages
+            .iter()
+            .find(|package| package["name"] == name)
+            .ok_or_else(|| format!("package {name} is not a member of this workspace"))?,
+        None => {
+            let [package] = packages.as_slice() else {
+                return Err(
+                    "workspace has multiple packages; select a library with --package NAME".into(),
+                );
+            };
+            package
+        }
+    };
+    let manifest = copied_path(&package["manifest_path"], &work, "package manifest")?;
+    let package_dir = manifest
+        .parent()
+        .ok_or("missing package directory")?
+        .to_owned();
+    let mut has_dependencies = false;
+    for member in packages {
+        copied_path(&member["manifest_path"], &work, "workspace member manifest")?;
+        let dependencies = member["dependencies"]
+            .as_array()
+            .ok_or("invalid dependencies")?;
+        has_dependencies |= !dependencies.is_empty();
+        for dependency in dependencies {
+            if dependency["path"].is_string() {
+                copied_path(&dependency["path"], &work, "path dependency")?;
+            } else if !is_registry_source(&dependency["source"]) {
+                return Err("only registry dependencies and path dependencies inside the copied workspace are supported".into());
+            }
+        }
+    }
+    runner.selected = Some(SelectedPackage {
+        name: package["name"]
+            .as_str()
+            .ok_or("missing package name")?
+            .into(),
+        manifest,
+    });
     let targets = package["targets"].as_array().ok_or("invalid targets")?;
     if targets.iter().any(|t| {
         t["kind"]
@@ -353,18 +384,18 @@ pub fn search_with_options(
     )
     .canonicalize()
     .map_err(|e| e.to_string())?;
-    if !library_source.starts_with(&work) {
-        return Err("library source must be inside the crate copy".into());
+    if !library_source.starts_with(&package_dir) {
+        return Err("library source must be inside the selected package copy".into());
     }
     if !work.join("Cargo.lock").exists() {
         runner.run("lockfile", &["generate-lockfile", "--offline"], &[])?;
     }
-    if !dependencies.is_empty()
+    if has_dependencies
+        || options.package.is_some()
         || runner.cargo_features.features.is_some()
         || runner.cargo_features.no_default_features
     {
-        // Check the resolved graph too: a registry declaration can be overridden
-        // by a patch pointing outside the copy.
+        // Check the resolved graph too: a declaration may be overridden by a patch.
         runner.run(
             "dependencies",
             &["metadata", "--offline", "--locked", "--format-version", "1"],
@@ -374,10 +405,16 @@ pub fn search_with_options(
         let resolved_packages = resolved["packages"]
             .as_array()
             .ok_or("invalid resolved Cargo metadata")?;
-        if resolved_packages.iter().any(|dependency| {
-            dependency["id"] != package["id"] && !is_registry_source(&dependency["source"])
-        }) {
-            return Err("all resolved dependencies must come from a registry; path and git overrides are not supported".into());
+        for dependency in resolved_packages {
+            if dependency["source"].is_null() {
+                copied_path(
+                    &dependency["manifest_path"],
+                    &work,
+                    "resolved local dependency",
+                )?;
+            } else if !is_registry_source(&dependency["source"]) {
+                return Err("resolved dependencies must be registry packages or local packages inside the copied workspace".into());
+            }
         }
     }
     let hir_path = output.join("hir.json");
@@ -746,6 +783,9 @@ pub fn search_with_options(
     }
     let mut originals = BTreeMap::new();
     for source in functions.iter().map(|f| &f.source).chain([&library_source]) {
+        if !source.starts_with(&package_dir) {
+            return Err("generated tests must be written inside the selected package copy".into());
+        }
         let content = fs::read_to_string(source).map_err(|e| e.to_string())?;
         if content.contains("mod rusty_monitor") || content.contains("mod rusty_tests") {
             return Err("reserved module rusty_monitor or rusty_tests already exists".into());
@@ -1397,6 +1437,22 @@ fn is_registry_source(source: &Value) -> bool {
         .is_some_and(|source| source.starts_with("registry+"))
 }
 
+fn copied_path(value: &Value, root: &Path, label: &str) -> Result<PathBuf> {
+    let path = value
+        .as_str()
+        .ok_or_else(|| format!("missing {label} path"))?;
+    let path = Path::new(path)
+        .canonicalize()
+        .map_err(|error| format!("{label} {path}: {error}"))?;
+    if !path.starts_with(root) {
+        return Err(format!(
+            "{label} must be inside the copied workspace: {}",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir(to).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
@@ -1446,9 +1502,15 @@ struct Runner {
     output: PathBuf,
     driver: PathBuf,
     cargo_features: CargoFeatures,
+    selected: Option<SelectedPackage>,
     timeout: Duration,
     stage: usize,
 }
+struct SelectedPackage {
+    name: String,
+    manifest: PathBuf,
+}
+
 impl Runner {
     fn format_archive(&self, source: &Path, edition: &str, module: &str) -> Result<String> {
         let file = self.output.join("generated-tests").join(source);
@@ -1523,6 +1585,17 @@ impl Runner {
         let mut command = Command::new("cargo");
         let (subcommand, arguments) = args.split_first().expect("Cargo subcommand required");
         command.arg(subcommand);
+        command.env_remove("RU_PACKAGE_DIR");
+        if let Some(selected) = &self.selected {
+            command.arg("--manifest-path").arg(&selected.manifest);
+            if matches!(*subcommand, "check" | "test") {
+                command.args(["--package", &selected.name]);
+                command.env(
+                    "RU_PACKAGE_DIR",
+                    selected.manifest.parent().expect("package directory"),
+                );
+            }
+        }
         if matches!(*subcommand, "check" | "test")
             || (*subcommand == "metadata" && !arguments.contains(&"--no-deps"))
         {

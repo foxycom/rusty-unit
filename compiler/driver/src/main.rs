@@ -24,6 +24,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 struct CompilerCallbacks {
+    selected_package: bool,
     hir: Option<hir::Options>,
     mir: Option<mir::Options>,
     instrument: Option<String>,
@@ -35,7 +36,9 @@ impl rustc_driver::Callbacks for CompilerCallbacks {
         // Change only the fallback. rustc still parses explicit --sysroot options,
         // including options in response files, and handles all other flags itself.
         config.opts.sysroot.default = env!("RUSTY_UNIT_SYSROOT").into();
-        if let Some(target) = &self.instrument {
+        if self.selected_package
+            && let Some(target) = &self.instrument
+        {
             instrument::configure(config, target);
         }
     }
@@ -45,6 +48,9 @@ impl rustc_driver::Callbacks for CompilerCallbacks {
         _compiler: &rustc_interface::interface::Compiler,
         tcx: rustc_middle::ty::TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        if !self.selected_package {
+            return rustc_driver::Compilation::Continue;
+        }
         if let Some(options) = &self.hir {
             if !tcx.sess.opts.test
                 && tcx.crate_name(rustc_span::def_id::LOCAL_CRATE).as_str() == options.crate_name
@@ -133,6 +139,9 @@ fn main() -> ExitCode {
 
     rustc_driver::catch_with_exit_code(|| {
         let mut callbacks = CompilerCallbacks {
+            selected_package: std::env::var_os("RU_PACKAGE_DIR").is_none_or(|directory| {
+                std::env::var_os("CARGO_MANIFEST_DIR").as_ref() == Some(&directory)
+            }),
             instrument,
             hir,
             mir,
