@@ -293,17 +293,24 @@ The legacy Gradle dependency/build files, settings and JDK selector were removed
 do not restore them to run the modern project. Remaining Java files are source
 references, not an alternate supported application.
 
-- After methods/ownership: capture required constructor, receiver and variable-use
-  rules in modern fixtures before pruning the corresponding legacy callable,
-  statement, variable and type-helper references. Check whether a retained
-  reference still needs that source to explain a later generic/operator case.
-  Keep the legacy reference/variable helpers for now: the Java mutation and
-  seeding references still depend on them, and those operators are not ported.
+- **Parity audit completed (see `legacy/README.md`):**
+  - Constructor, receiver, borrow/reborrow, generic bound, mutation, seeding,
+    crossover, selection, and bounded DynaMOSA rules are represented by modern
+    tests for the supported subset.
+  - Intentionally out of scope for migration parity: enums, direct trait-impl
+    targets, float/char/unsigned switch tracing, MIR testability rewrites,
+    Gaussian integer deltas, variable-replacement-on-delete, probabilistic rank
+    bias, and cross-parent `satisfyParameters` rebinding.
+  - Remaining modern parity checks before retiring `legacy/java/`: explicit
+    unit checks for `approach_level > 0` branch fitness and multi-goal archive
+    replacement/tie-breaking.
 - After generics/traits and instrumentation parity for the intended subset: remove
   the old compiler source reference if no remaining acceptance case depends on it.
-- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures: remove the
-  remaining Java reference tree and legacy runtime/experiment adapters. Preserve
-  necessary research data separately from obsolete executable code.
+  The audit found no remaining dependency on `legacy/compiler/`.
+- After typed IR, mutation/crossover, seeding and DynaMOSA fixtures (plus the two
+  remaining archive/approach-level checks): remove the remaining Java reference
+  tree and legacy runtime/experiment adapters. Preserve necessary research data
+  separately from obsolete executable code.
 - For every removal: search active source, build/CI/editor configuration, docs and
   tests for the old path; update links, run modern checks, and describe exactly
   what was removed. Original source remains recoverable from Git; do not retain
