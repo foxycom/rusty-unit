@@ -51,6 +51,13 @@ pub(super) struct CaseEvaluation {
 }
 
 impl CaseEvaluation {
+    pub(super) fn covered_goals(&self) -> impl Iterator<Item = BranchGoalId> + '_ {
+        self.branch_fitness.iter().filter_map(|entry| {
+            (entry.fitness.approach_level == 0 && entry.fitness.branch_distance == 0)
+                .then_some(entry.goal)
+        })
+    }
+
     pub(super) fn fitness_vector(&self) -> FitnessVector {
         self.branch_fitness
             .iter()

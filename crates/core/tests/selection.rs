@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_unit_core::feedback::BranchGoalId;
-use rusty_unit_core::selection::{FitnessVector, Individual, preference_fronts};
+use rusty_unit_core::selection::{
+    FitnessVector, Individual, preference_fronts, sort_by_subvector_dominance,
+};
 
 #[test]
 fn preference_front_precedes_pareto_fronts_and_unknown_is_not_a_zero() {
@@ -44,4 +46,37 @@ fn preference_front_precedes_pareto_fronts_and_unknown_is_not_a_zero() {
         preference_fronts(&candidates, &BTreeSet::new()),
         [vec![], vec![2, 3, 4, 5, 6, 7, 8, 1]],
     );
+}
+
+#[test]
+fn subvector_dominance_reorders_only_within_the_same_front() {
+    let goals: BTreeSet<_> = (0..3)
+        .map(|source_block| BranchGoalId {
+            function_id: 1,
+            source_block,
+            outcome: true,
+        })
+        .collect();
+    let vectors: Vec<FitnessVector> = [[1, 3, 3], [3, 1, 1], [2, 2, 2], [4, 4, 4]]
+        .into_iter()
+        .map(|distances| {
+            goals
+                .iter()
+                .copied()
+                .zip(distances.map(|d| (0, d)))
+                .collect()
+        })
+        .collect();
+    let individuals: Vec<_> = vectors
+        .iter()
+        .enumerate()
+        .map(|(index, fitness)| Individual {
+            id: index as u64 + 1,
+            statements: 2,
+            fitness,
+        })
+        .collect();
+    let mut fronts = vec![vec![1, 2, 3], vec![4]];
+    sort_by_subvector_dominance(&mut fronts, &individuals, &goals);
+    assert_eq!(fronts, [vec![2, 1, 3], vec![4]]);
 }

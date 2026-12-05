@@ -292,8 +292,8 @@ is recorded separately in the [roadmap](../../ROADMAP.md).
 ## Remaining work
 
 Extend the supported type/ownership model and add integer match-arm distances in
-separate milestones. The native engine uses block coverage and still needs typed
-search operators and DynaMOSA. The Java implementation remains a source reference
+separate milestones. The native engine has a bounded DynaMOSA mode over the
+existing Boolean branch feedback. The Java implementation remains a source reference
 only; see the [roadmap](../../ROADMAP.md).
 
 ## First branch-distance and fitness milestone

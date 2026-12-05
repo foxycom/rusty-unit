@@ -82,6 +82,41 @@ pub fn preference_fronts(
     fronts
 }
 
+/// Order each front by the largest number of objectives on which any peer
+/// improves on the individual. Keep the existing length/ID order on ties.
+pub fn sort_by_subvector_dominance(
+    fronts: &mut [Vec<u64>],
+    individuals: &[Individual<'_>],
+    goals: &BTreeSet<BranchGoalId>,
+) {
+    let fitness: BTreeMap<_, _> = individuals
+        .iter()
+        .map(|individual| (individual.id, individual.fitness))
+        .collect();
+    for front in fronts {
+        let scores: BTreeMap<_, _> = front
+            .iter()
+            .map(|&id| {
+                let worst = front
+                    .iter()
+                    .map(|other| {
+                        goals
+                            .iter()
+                            .filter(|goal| {
+                                compare(fitness[other].get(goal), fitness[&id].get(goal))
+                                    == Ordering::Less
+                            })
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                (id, worst)
+            })
+            .collect();
+        front.sort_by_key(|id| scores[id]);
+    }
+}
+
 fn dominance(
     left: &Individual<'_>,
     right: &Individual<'_>,
@@ -91,12 +126,7 @@ fn dominance(
     for goal in goals {
         // A missing measurement ranks behind a measured one, but is never
         // represented by a numeric distance or used as a preference winner.
-        let direction = match (left.fitness.get(goal), right.fitness.get(goal)) {
-            (Some(left), Some(right)) => left.cmp(right),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        };
+        let direction = compare(left.fitness.get(goal), right.fitness.get(goal));
         if direction != Ordering::Equal {
             if order != Ordering::Equal && direction != order {
                 return None;
@@ -105,4 +135,13 @@ fn dominance(
         }
     }
     Some(order)
+}
+
+fn compare(left: Option<&(usize, u64)>, right: Option<&(usize, u64)>) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => left.cmp(right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }

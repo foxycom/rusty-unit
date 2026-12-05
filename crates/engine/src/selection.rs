@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_unit_core::feedback::BranchGoalId;
-use rusty_unit_core::selection::{FitnessVector, Individual, preference_fronts};
+use rusty_unit_core::selection::{
+    FitnessVector, Individual, preference_fronts, sort_by_subvector_dominance,
+};
 use serde::Serialize;
 
 use crate::evaluation::{BatchEvaluation, CaseOutcome};
@@ -41,6 +43,7 @@ impl Selection {
         candidates: &[Candidate],
         programs: &[SavedProgram],
         evaluation: &BatchEvaluation,
+        active: Option<&BTreeSet<BranchGoalId>>,
     ) -> Vec<TargetSelection<'a>> {
         for ((candidate, program), result) in candidates.iter().zip(programs).zip(&evaluation.cases)
         {
@@ -48,11 +51,7 @@ impl Selection {
                 continue;
             }
             let fitness = result.fitness_vector();
-            self.covered.extend(
-                fitness
-                    .iter()
-                    .filter_map(|(&goal, &score)| (score == (0, 0)).then_some(goal)),
-            );
+            self.covered.extend(result.covered_goals());
             self.members
                 .entry(candidate.function.clone())
                 .or_default()
@@ -64,7 +63,10 @@ impl Selection {
         }
         let mut goals_by_id: BTreeMap<u64, Vec<BranchGoalId>> = BTreeMap::new();
         for &goal in &evaluation.branch_goals {
-            if !self.covered.contains(&goal) {
+            if active.map_or_else(
+                || !self.covered.contains(&goal),
+                |active| active.contains(&goal),
+            ) {
                 goals_by_id.entry(goal.function_id).or_default().push(goal);
             }
         }
@@ -88,7 +90,10 @@ impl Selection {
                         fitness: &member.fitness,
                     })
                     .collect();
-                let fronts = preference_fronts(&individuals, &goals);
+                let mut fronts = preference_fronts(&individuals, &goals);
+                if active.is_some() {
+                    sort_by_subvector_dominance(&mut fronts, &individuals, &goals);
+                }
                 let parents: Vec<_> = fronts
                     .iter()
                     .flatten()

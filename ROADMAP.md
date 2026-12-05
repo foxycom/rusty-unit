@@ -23,8 +23,8 @@ Target architecture:
 
 The engine has a restricted batch random-search baseline for crate-root free
 functions with i32 or supported public struct parameters and bounded inherent
-method sequences with scoped borrows. It is not a DynaMOSA implementation or a
-complete replacement for the old generator's typed test-case model.
+method sequences with scoped borrows. Its opt-in DynaMOSA mode is bounded and
+does not replace the full legacy typed test-case model or search policy.
 
 ## Compiler pipeline
 
@@ -52,20 +52,21 @@ complete replacement for the old generator's typed test-case model.
 - [x] One compiler-checked scalar instantiation per supported generic free function.
 - [x] Bounded generic named structs with compiler-resolved fields and by-value consumers.
 - [x] Bounded generic inherent impls and concrete associated type projections.
-- [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
+- [x] Implement bounded mutation, crossover, seeding and DynaMOSA with native fixtures.
+- [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: per-candidate feedback and fixed-target selection (5e).
-The obsolete metrics tools have been retired. Resume with dynamic target
-activation and DynaMOSA's archive/selection logic.
+Last completed milestone: bounded dynamic target activation and DynaMOSA (5f).
+The obsolete metrics tools have been retired. Resume with integer `match` arm
+distances and track remaining legacy parity before retiring the reference code.
 The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. Use `make selection-example` alongside the
+test count for future milestones. Use `make dynamosa-example` alongside the
 seeding, mutation, method, borrow and generic demos.
 
 For every implementation slice:
@@ -243,10 +244,19 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   At seed 42 and 32 candidates, `make selection-example` covers 7/7 normal-flow
   blocks versus 6/7 with constant seeding. The new block comes from an offspring
   selected using measured fitness at a nested comparison.
+- **5f — Implemented: bounded DynaMOSA.** Activate supported Boolean goals
+  from measured prerequisite outcomes; exclude unknown, ambiguous and cyclic
+  chains. Use preference and Pareto fronts with subvector dominance to choose
+  parents, and keep the shortest passing test per covered goal. Export and
+  replay the representatives plus any additional tests needed to preserve block
+  coverage. At seed 42 and 32 candidates, `make dynamosa-example` covers 7/7
+  normal-flow blocks and all four supported outcomes, versus 6/7 blocks with
+  constant seeding. The fixed-target comparison also covers 7/7 blocks.
 
-Continue with dynamic target activation and DynaMOSA's archive/selection logic.
-Keep comparisons against
-seeded random search under identical candidate budgets.
+The bounded mode does not imply full Java parity: scalar offspring stay within
+the existing per-callable policy and unsupported CFGs remain outside dynamic
+activation. Keep comparisons against seeded random search under identical
+candidate budgets.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
 reference operator cases captured from Java before retiring those components.
 
@@ -315,6 +325,9 @@ references, not an alternate supported application.
 - `crates/core/tests/selection.rs` and `crates/engine/tests/search/selection.rs`:
   stable preference and Pareto fronts, exclusion of failed parents, and measured
   fitness changing parent selection in an equal-budget run.
+- `crates/core/tests/dynamic_targets.rs` and `crates/engine/tests/search/dynamosa.rs`:
+  gated activation, conservative exclusion, replacement by a shorter measured
+  test and uninstrumented replay of the archived representatives.
 - `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
   removal of dependent statements, and crossover with closed scopes and dependencies.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.

@@ -3,7 +3,7 @@ SHELL:=/bin/bash
 build:
 	cargo build --locked --workspace
 
-.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example crossover-example selection-example
+.PHONY: build engine driver test-driver test-core analyze-example feedback-example distance-example search-example struct-example method-example borrow-example generic-example generic-struct-example generic-method-example mutation-example seeding-example callable-seeding-example crossover-example selection-example dynamosa-example
 
 engine: driver
 	cargo build --locked -p rusty-unit-engine
@@ -58,6 +58,15 @@ selection-example: engine
 			--crate crates/engine/examples/fixed-target-selection --output "$$run_root/$$algorithm" --seed 42 --samples 32 || exit $$?; \
 	done && \
 	printf 'Summaries: %s/{constant-seeding,fixed-target-selection}/summary.json\n' "$$run_root"
+
+dynamosa-example: engine
+	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/dynamosa-example.XXXXXX") && \
+	for algorithm in constant-seeding fixed-target-selection dynamosa; do \
+		printf '%s (seed 42, 32 candidates): ' "$$algorithm"; \
+		./compiler/driver/target/debug/rusty-unit search --algorithm "$$algorithm" \
+			--crate crates/engine/examples/fixed-target-selection --output "$$run_root/$$algorithm" --seed 42 --samples 32 || exit $$?; \
+	done && \
+	printf 'Summaries: %s/{constant-seeding,fixed-target-selection,dynamosa}/summary.json\n' "$$run_root"
 
 driver:
 	cargo build --locked -p rusty-unit-driver

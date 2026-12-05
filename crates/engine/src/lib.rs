@@ -1,6 +1,7 @@
 //! Native batch search pipeline. No Java, database or rustc_private.
 
 mod crossover;
+mod dynamosa;
 mod evaluation;
 mod methods;
 mod mutation;
@@ -41,6 +42,7 @@ pub enum Algorithm {
     CallableSeeding,
     Crossover,
     FixedTargetSelection,
+    DynaMosa,
     ScalarMutation,
     StructuralMutation,
 }
@@ -53,6 +55,7 @@ impl Algorithm {
             Self::CallableSeeding => "callable-seeding",
             Self::Crossover => "crossover",
             Self::FixedTargetSelection => "fixed-target-selection",
+            Self::DynaMosa => "dynamosa",
             Self::ScalarMutation => "scalar-mutation",
             Self::StructuralMutation => "structural-mutation",
         }
@@ -69,10 +72,11 @@ impl std::str::FromStr for Algorithm {
             "callable-seeding" => Ok(Self::CallableSeeding),
             "crossover" => Ok(Self::Crossover),
             "fixed-target-selection" => Ok(Self::FixedTargetSelection),
+            "dynamosa" => Ok(Self::DynaMosa),
             "scalar-mutation" => Ok(Self::ScalarMutation),
             "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, crossover, fixed-target-selection, scalar-mutation or structural-mutation"
+                "unknown algorithm {name}; use random-search, constant-seeding, callable-seeding, crossover, fixed-target-selection, dynamosa, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -311,7 +315,10 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     ];
     let uses_constant_seeds = matches!(
         algorithm,
-        Algorithm::ConstantSeeding | Algorithm::Crossover | Algorithm::FixedTargetSelection
+        Algorithm::ConstantSeeding
+            | Algorithm::Crossover
+            | Algorithm::FixedTargetSelection
+            | Algorithm::DynaMosa
     );
     if uses_constant_seeds {
         analysis_env.push(("RU_MIR_COMPARISON_CONSTANTS", "1".into()));
@@ -632,7 +639,12 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             .collect(),
         generic_ids: &generic_trace_ids,
     };
-    let fixed_selection = algorithm == Algorithm::FixedTargetSelection;
+    let uses_selection = matches!(
+        algorithm,
+        Algorithm::FixedTargetSelection | Algorithm::DynaMosa
+    );
+    let mut dynamic = (algorithm == Algorithm::DynaMosa)
+        .then(|| dynamosa::DynamicSearch::new(&mir, &batch_context.selected));
     let mut selection = selection::Selection::default();
     let mut selection_random = Random::new(config.seed ^ 0xD6E8_FEB8_6659_FD93);
     let mut evaluations: Option<evaluation::BatchEvaluation> = None;
@@ -832,7 +844,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             parent_id,
             donor_id,
         });
-        if fixed_selection && (index + 1 - batch_start == batch_size || index + 1 == config.samples)
+        if uses_selection && (index + 1 - batch_start == batch_size || index + 1 == config.samples)
         {
             generation += 1;
             let dir = output.join("generations").join(generation.to_string());
@@ -848,17 +860,24 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 &rendered,
                 Some(deadline),
             )?;
+            let activation = dynamic.as_mut().map(|dynamic| {
+                let before = dynamic.active().clone();
+                dynamic.update(batch_programs, &report);
+                json!({"before": before, "after": dynamic.active()})
+            });
             let ranking = selection.update(
                 &functions,
                 &function_ids,
                 batch_candidates,
                 batch_programs,
                 &report,
+                dynamic.as_ref().map(dynamosa::DynamicSearch::active),
             );
-            write_json(
-                &dir.join("selection.json"),
-                &json!({"schema_version": 1, "targets": ranking}),
-            )?;
+            let mut ranking = json!({"schema_version": 1, "targets": ranking});
+            if let Some(activation) = activation {
+                ranking["activation"] = activation;
+            }
+            write_json(&dir.join("selection.json"), &ranking)?;
             if let Some(previous) = &mut evaluations {
                 previous.cases.extend(report.cases);
             } else {
@@ -874,15 +893,29 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     } else {
         batch_context.evaluate(&mut runner, &output, &candidates, &rendered, None)?
     };
-    let mut covered = BTreeSet::new();
-    let mut archive = Vec::new();
+    let mut archive_ids = dynamic
+        .as_ref()
+        .map_or_else(BTreeSet::new, dynamosa::DynamicSearch::representatives);
+    let mut covered: BTreeSet<_> = evaluations
+        .cases
+        .iter()
+        .filter(|case| archive_ids.contains(&case.id))
+        .flat_map(|case| case.covered_blocks.iter().copied())
+        .collect();
+    // Keep block coverage comparable across modes, including blocks that have
+    // no supported dynamic branch goal.
     for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
         let visited = &case.covered_blocks;
         if visited.iter().any(|goal| !covered.contains(goal)) {
             covered.extend(visited.iter().copied());
-            archive.push(candidate.clone());
+            archive_ids.insert(candidate.id);
         }
     }
+    let archive: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| archive_ids.contains(&candidate.id))
+        .cloned()
+        .collect();
     write_tests(
         &originals,
         &library_source,
@@ -899,6 +932,12 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
         &["test", "--offline", "--lib", "--", "rusty_tests::case_"],
         &[],
     )?;
+    if let Some(dynamic) = dynamic {
+        write_json(
+            &output.join("branch-archive.json"),
+            &dynamic.report(&evaluations),
+        )?;
+    }
     let passed = evaluations
         .cases
         .iter()

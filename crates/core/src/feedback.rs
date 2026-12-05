@@ -87,6 +87,100 @@ pub struct BranchGoalId {
     pub outcome: bool,
 }
 
+/// Return the reachable Boolean goals with an unambiguous acyclic prerequisite
+/// chain. A root has no prerequisite; both outcomes of a controlled branch share
+/// the same prerequisite outcome.
+pub fn branch_goal_dependencies(
+    function: &Function,
+) -> BTreeMap<BranchGoalId, Option<BranchGoalId>> {
+    let reachable: BTreeSet<_> = function
+        .control_dependence
+        .reachable_blocks
+        .iter()
+        .copied()
+        .collect();
+    let mut pending = Vec::new();
+    let mut children: BTreeMap<usize, Vec<(usize, BranchGoal)>> = BTreeMap::new();
+    for branch in function
+        .branches
+        .iter()
+        .filter(|branch| reachable.contains(&branch.block))
+    {
+        match control_prerequisite(function, branch.block) {
+            Some(None) => pending.push((branch.block, None)),
+            Some(Some(parent)) => children
+                .entry(parent.source)
+                .or_default()
+                .push((branch.block, parent)),
+            None => {}
+        }
+    }
+    let mut goals = BTreeMap::new();
+    while let Some((source, prerequisite)) = pending.pop() {
+        let id = |source_block, outcome| BranchGoalId {
+            function_id: function.trace_id,
+            source_block,
+            outcome,
+        };
+        for outcome in [false, true] {
+            goals.insert(id(source, outcome), prerequisite);
+        }
+        // A chain with a cycle or unsupported ancestor cannot be reached from a root.
+        if let Some(children) = children.remove(&source) {
+            pending.extend(
+                children
+                    .into_iter()
+                    .map(|(child, parent)| (child, Some(id(parent.source, parent.outcome)))),
+            );
+        }
+    }
+    goals
+}
+
+fn control_prerequisite(function: &Function, source: usize) -> Option<Option<BranchGoal>> {
+    if function.control_dependence.status != "complete" {
+        return None;
+    }
+    let requirements: BTreeSet<_> = function
+        .control_dependence
+        .requirements
+        .iter()
+        .filter(|edge| edge.dependent == source)
+        .map(|edge| (edge.controller, edge.successor))
+        .collect();
+    let mut requirements = requirements.into_iter();
+    let Some((controller, successor)) = requirements.next() else {
+        // Older reports may contain an unlabeled CDG edge without its outcome.
+        return (!function
+            .control_dependence
+            .edges
+            .iter()
+            .any(|edge| edge.dependent == source))
+        .then_some(None);
+    };
+    if controller == source || requirements.next().is_some() {
+        return None;
+    }
+    let branch = function
+        .branches
+        .iter()
+        .find(|branch| branch.block == controller)?;
+    if branch.true_target == branch.false_target {
+        return None;
+    }
+    let outcome = if successor == branch.true_target {
+        true
+    } else if successor == branch.false_target {
+        false
+    } else {
+        return None;
+    };
+    Some(Some(BranchGoal {
+        source: controller,
+        outcome,
+    }))
+}
+
 #[derive(Debug, Serialize)]
 pub struct Fitness {
     pub approach_level: usize,
@@ -123,38 +217,18 @@ pub fn branch_fitness(
     {
         return Some(Fitness::new(0, distance, precise));
     }
-    if function.control_dependence.status != "complete" {
-        return None;
-    }
     let mut current = goal.source;
     let mut seen = BTreeSet::new();
     let mut level = 0;
     while seen.insert(current) {
-        let requirements: BTreeSet<_> = function
-            .control_dependence
-            .requirements
-            .iter()
-            .filter(|edge| edge.dependent == current)
-            .map(|edge| (edge.controller, edge.successor))
-            .collect();
-        if requirements.len() != 1 {
-            return None;
-        }
-        let &(controller, successor) = requirements.first()?;
-        if controller == current {
-            return None;
-        }
+        let BranchGoal {
+            source: controller,
+            outcome,
+        } = control_prerequisite(function, current)??;
         let branch = function
             .branches
             .iter()
             .find(|branch| branch.block == controller)?;
-        let outcome = if successor == branch.true_target {
-            true
-        } else if successor == branch.false_target {
-            false
-        } else {
-            return None;
-        };
         level += 1;
         if let Some((distance, precise)) = observed(function.trace_id, branch, outcome, feedback)? {
             // A supposedly satisfied prerequisite without the required predicate

@@ -35,8 +35,8 @@ The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
 generic free functions it samples the driver-selected concrete scalar signature.
 It can also construct eligible concrete named structs for by-value consumers.
-Escaping references, nested structs, unrestricted statement-sequence generation
-and DynaMOSA remain future milestones.
+Escaping references, nested structs, and unrestricted statement-sequence
+generation remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
@@ -131,6 +131,35 @@ evaluation, plus `selection.json` schema 1 with per-callable fronts and ordered
 parent IDs after a successful batch. A successful run also writes the ordinary
 root `summary.json`, `test-cases.json`, and the aggregated `evaluations.json`.
 
+### Bounded DynaMOSA
+
+`--algorithm dynamosa` reuses the batched engine, constant seeds, scalar
+offspring and budgets from fixed-target selection. Initially only independent,
+reachable Boolean outcomes are active. An uncovered outcome is activated after
+the required outcome of its controlling branch is measured as covered. Chains
+with missing labels, multiple prerequisites, cycles, or unsupported controller
+types are excluded rather than guessed. When a passing test reaches an outcome
+before it was active, its measured coverage is still credited.
+
+Parent selection ranks only active goals using the preference and Pareto
+fronts. Within each front, subvector dominance ranks candidates by the largest
+number of active objectives on which any peer scores better (lower is better).
+Length and candidate ID break ties. Selection still excludes failed tests and
+does not retry a failed batch or exceed the requested sample budget.
+
+For each covered goal the archive retains the shortest passing test, breaking
+ties by earliest candidate ID. The exported suite includes the deduplicated
+representatives and, if needed, additional passing cases that preserve observed
+normal-flow block coverage. Like the other modes, the suite must pass replay
+without instrumentation. `branch-archive.json` schema 1 records each supported
+goal, its prerequisite and representative, plus remaining active/unsupported
+goals. Each generation's `selection.json` records active goals before and after
+evaluation. Use `make dynamosa-example` for the equal-budget comparison.
+
+This is a bounded native mode, not full Java parity: it uses the existing
+per-callable scalar offspring policy and does not activate integer `match`
+arms or optimize unsupported control-dependence graphs.
+
 ## Run directory
 
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy. The opt-in
@@ -143,7 +172,7 @@ root `summary.json`, `test-cases.json`, and the aggregated `evaluations.json`.
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `evaluations.json`: versioned results from the instrumented batch, keyed by
   the same candidate IDs as `test-cases.json`.
-- `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
+- `summary.json`: seed, exact candidates, exported archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
 - `test-cases.json`: versioned typed programs derived from those candidates
   and the analyzed signature catalog. The engine validates and renders this IR
@@ -180,10 +209,11 @@ An unsuccessful batch publishes no coverage or fitness and is not archived.
 Compiler diagnostic records appear in `execution.stdout`; see
 `execution.stderr` for Cargo and monitor messages. The report's `complete`
 status describes the instrumented batch, not the later archive replay.
-The fixed-target mode uses this feedback to select parents. The other modes
-retain their original single-batch policies.
+The fixed-target and DynaMOSA modes use this feedback to select parents. The
+other modes retain their original single-batch policies.
 
-The archive retains a passing test only if it adds a normal-flow block objective.
+Except for DynaMOSA's per-goal representatives, the archive retains a passing
+test only if it adds a normal-flow block objective.
 Tests that panic are reported but not archived or counted as passing-test coverage.
 Generated tests exercise executions; they do not infer correctness assertions or
 automatically assert that observed behavior is the intended behavior. The result

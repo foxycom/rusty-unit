@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "search/crossover.rs"]
 mod crossover;
+#[path = "search/dynamosa.rs"]
+mod dynamosa;
 #[path = "search/evaluation.rs"]
 mod evaluation;
 #[path = "search/mutation.rs"]
