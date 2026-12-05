@@ -37,6 +37,7 @@ fn catalogs() -> (MethodSignatures, Structs) {
         (
             path.into(),
             MethodSignature {
+                generic_owner: None,
                 owner: "Point".into(),
                 receiver,
                 signature: Signature { parameters, output },

@@ -170,8 +170,8 @@ Inputs and outputs use scalars or the type parameter, with unit also allowed
 as output. It tests `i32` then `bool` against rustc's trait solver, without
 assuming the function's generic bounds are already true. Unproven candidates
 are reported and not exported. The driver selects at most one type per body.
-Lifetime or const parameters, projections in signatures, and generic impls
-are outside this subset.
+Lifetime or const parameters and projections in generic free-function
+signatures are outside this subset.
 
 The MIR export and runtime instrumentation identify the generic **definition**,
 not independent monomorphizations. The catalog records the selected type
@@ -193,6 +193,25 @@ unit output. MIR and instrumentation identify each consumer by its own name,
 not by the struct's name. These definitions and consumers do not change the
 legacy HIR payload. Catalogs with only generic free-function targets keep
 schema 1.
+
+### Methods on a concrete generic owner
+
+`RU_ASSOCIATED_OUTPUT` uses schema 3 when it includes methods from a generic
+inherent impl. The supported owner shape is `impl<T> Packet<T>`, optionally
+with simple trait bounds on `T`. The driver tries `i32` then `bool` against
+both the impl and any method-local trait bounds. It selects at most one
+instantiation per MIR body and records its typed owner plus the instantiated
+signature. For example, `Packet::<i32>::read` may have the concrete return
+type `i32` after rustc resolves `<T as Measure>::Reading`. Unproven bounds,
+failed normalization and unsupported resolved signature types are skipped
+with a diagnostic.
+
+Public, safe, synchronous methods may use scalar arguments, and the same
+receiver modes as ordinary inherent methods. Extra reference parameters,
+method-level generics, and trait impls as direct targets remain unsupported.
+MIR and the runtime trace use the selected path as the label for the shared
+definition, not as evidence of which monomorphization entered it. Older
+associated catalogs retain schema 1 or 2 when no generic owner is exported.
 
 ## Read-only MIR and control dependence
 

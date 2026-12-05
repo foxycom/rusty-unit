@@ -182,8 +182,14 @@ pub fn check_bounds(tcx: TyCtxt<'_>, id: DefId) -> Result<(), &'static str> {
             "exactly one explicit type parameter and no lifetime or const parameters are supported",
         );
     }
-    let clauses = tcx.clauses_of(id);
-    if clauses.parent.is_some() || clauses.clauses.iter().any(|(clause, _)| {
+    if tcx.clauses_of(id).parent.is_some() {
+        return Err("only standalone generic bounds are supported");
+    }
+    check_simple_clauses(tcx, id)
+}
+
+pub fn check_simple_clauses(tcx: TyCtxt<'_>, id: DefId) -> Result<(), &'static str> {
+    if tcx.clauses_of(id).clauses.iter().any(|(clause, _)| {
         let kind = clause.kind();
         !kind.bound_vars().is_empty() || !matches!(kind.skip_binder(), ty::ClauseKind::Trait(predicate)
             if predicate.trait_ref.args.len() == 1 && matches!(predicate.self_ty().kind(), TyKind::Param(_)))

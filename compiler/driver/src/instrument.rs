@@ -65,7 +65,7 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
             name
         }
         Node::ImplItem(item) => {
-            let Ok(method) = crate::associated::method(tcx, item) else {
+            let Ok(method) = crate::associated::method(tcx, item, false) else {
                 return original;
             };
             method.path

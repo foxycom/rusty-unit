@@ -18,7 +18,7 @@ pub fn plan(owner: &str, methods: &MethodSignatures) -> Option<Vec<String>> {
     };
     let construct = find(ReceiverMode::Static, &|parameters, result| {
         scalars(parameters)
-            && matches!(result, Output::Value(ValueType::Struct(name)) if name == owner)
+            && matches!(result, Output::Value(ty) if ty.owned_struct_key().as_deref() == Some(owner))
     })?;
     let scalar_result =
         |result: &Output| matches!(result, Output::Value(ValueType::I32 | ValueType::Bool));
@@ -74,11 +74,26 @@ pub fn program(
             1 if uses_references => Some(donor),
             _ => None,
         };
-        let call = |arguments| Statement::AssociatedCall {
-            function: function.clone(),
-            receiver,
-            arguments,
-            result,
+        let call = |arguments| {
+            if let Some(owner) = &method.generic_owner {
+                let name = function
+                    .rsplit_once("::")
+                    .map_or(function.as_str(), |(_, name)| name);
+                Statement::GenericAssociatedCall {
+                    owner: owner.clone(),
+                    function: name.into(),
+                    receiver,
+                    arguments,
+                    result,
+                }
+            } else {
+                Statement::AssociatedCall {
+                    function: function.clone(),
+                    receiver,
+                    arguments,
+                    result,
+                }
+            }
         };
         if let Some(mutable) = reference_mode(methods, function) {
             statements.push(Statement::BeginScope);
@@ -119,7 +134,16 @@ pub fn program(
         return Err("extra method input slots".into());
     }
     Ok(TestCase {
-        schema_version: if uses_references { 4 } else { 3 },
+        schema_version: if chain
+            .iter()
+            .any(|name| methods[name].generic_owner.is_some())
+        {
+            7
+        } else if uses_references {
+            4
+        } else {
+            3
+        },
         statements,
     })
 }

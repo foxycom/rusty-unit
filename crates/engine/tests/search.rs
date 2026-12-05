@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "search/borrows.rs"]
 mod borrows;
+#[path = "search/generic_methods.rs"]
+mod generic_methods;
 #[path = "search/generic_structs.rs"]
 mod generic_structs;
 #[path = "search/generics.rs"]

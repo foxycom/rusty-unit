@@ -458,19 +458,27 @@ pub fn search(config: Config) -> Result<Summary> {
             if catalog.schema_version == 1 && method.call.has_reference_parameters() {
                 return Err("reference parameters require associated-call catalog v2".into());
             }
+            if catalog.schema_version < 3 && method.call.generic_owner.is_some() {
+                return Err("generic method owners require associated-call catalog v3".into());
+            }
             let source = Path::new(&method.src_file_path).canonicalize().ok();
-            if !method.is_public
-                || !structs.contains_key(&method.call.owner)
-                || source.as_ref() != Some(&library_source)
-                || !bodies
-                    .get(method.path.as_str())
-                    .is_some_and(|body| body.control_dependence.status == "complete")
-            {
+            let body = bodies.get(method.path.as_str()).filter(|body| {
+                body.control_dependence.status == "complete"
+                    && body.src_file_path == method.src_file_path
+            });
+            let Some(body) = body.filter(|_| {
+                method.is_public
+                    && structs.contains_key(&method.call.owner)
+                    && source.as_ref() == Some(&library_source)
+            }) else {
                 skipped.push(format!(
                     "method {}: unsupported owner, visibility, source or MIR",
                     method.path
                 ));
                 continue;
+            };
+            if method.call.generic_owner.is_some() {
+                generic_trace_ids.insert(body.trace_id);
             }
             if methods.insert(method.path, method.call).is_some() {
                 return Err("duplicate path in associated-call catalog".into());
@@ -598,7 +606,10 @@ pub fn search(config: Config) -> Result<Summary> {
     if uses_methods {
         let compatible: BTreeMap<_, _> = methods
             .iter()
-            .filter(|(_, method)| schema_version >= 4 || !method.has_reference_parameters())
+            .filter(|(_, method)| {
+                (schema_version >= 4 || !method.has_reference_parameters())
+                    && (schema_version >= 7 || method.generic_owner.is_none())
+            })
             .collect();
         ir["methods"] = json!(compatible);
     }
@@ -704,9 +715,12 @@ pub fn search(config: Config) -> Result<Summary> {
                 ));
             }
         }
-        let direct_generic_trace = candidate
-            .type_argument
-            .map(|_| bodies[candidate.function.as_str()].trace_id);
+        let direct_generic_traces: BTreeSet<_> = candidate
+            .expected_calls()
+            .iter()
+            .map(|name| bodies[name.as_str()].trace_id)
+            .filter(|id| generic_trace_ids.contains(id))
+            .collect();
         let visited: BTreeSet<_> = test
             .visited
             .iter()
@@ -716,7 +730,7 @@ pub fn search(config: Config) -> Result<Summary> {
                 // unrelated test may enter that body with another type.
                 objectives.contains(goal)
                     && (!generic_trace_ids.contains(&goal.0)
-                        || direct_generic_trace == Some(goal.0))
+                        || direct_generic_traces.contains(&goal.0))
             })
             .collect();
         if visited.iter().any(|goal| !covered.contains(goal)) {

@@ -2,9 +2,10 @@ use std::path::Path;
 
 use rustc_hir::{ImplItem, ImplItemImplKind, ImplItemKind, Item, ItemKind, Node, VariantData};
 use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
-use rustc_span::def_id::{CRATE_DEF_ID, LOCAL_CRATE, LocalDefId};
+use rustc_span::def_id::{CRATE_DEF_ID, DefId, LOCAL_CRATE, LocalDefId};
 
 use rusty_unit_core::associated::{Catalog, Method, MethodSignature, ReceiverMode, SCHEMA_VERSION};
+use rusty_unit_core::generic::ScalarArgument;
 use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
 
 pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
@@ -16,7 +17,16 @@ pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
         .iter()
         .any(|method| method.call.has_reference_parameters());
     let catalog = Catalog {
-        schema_version: if has_references { SCHEMA_VERSION } else { 1 },
+        schema_version: if methods
+            .iter()
+            .any(|method| method.call.generic_owner.is_some())
+        {
+            SCHEMA_VERSION
+        } else if has_references {
+            2
+        } else {
+            1
+        },
         name: tcx.crate_name(LOCAL_CRATE).to_string(),
         methods,
     };
@@ -37,7 +47,7 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Method)> 
             if !matches!(item.kind, ImplItemKind::Fn(..)) {
                 continue;
             }
-            match method(tcx, item) {
+            match method(tcx, item, diagnostics) {
                 Ok(method) => methods.push((item.owner_id.def_id, method)),
                 Err(reason) if diagnostics => eprintln!(
                     "rusty-unit-driver: associated: skipping {}: {reason}",
@@ -51,7 +61,7 @@ pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Method)> 
     methods
 }
 
-pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
+pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>, diagnostics: bool) -> Result<Method, String> {
     let ImplItemKind::Fn(sig, _) = item.kind else {
         return Err("not an associated function".into());
     };
@@ -66,14 +76,25 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
     if item.span.from_expansion() {
         return Err("macro-generated methods are not supported".into());
     }
-    if tcx.generics_of(id).count() != 0 || tcx.generics_of(impl_id).count() != 0 {
-        return Err("generic methods and impls are not supported".into());
+    let generic_impl = tcx.generics_of(impl_id).count() != 0;
+    if !tcx.generics_of(id).own_params.is_empty()
+        || (generic_impl
+            && item
+                .generics
+                .params
+                .iter()
+                .any(|param| !param.is_elided_lifetime()))
+    {
+        return Err("method-level generic parameters are not supported".into());
     }
     if !tcx.visibility(id).is_public() {
         return Err("method is not public".into());
     }
     if sig.header.is_unsafe() || sig.header.is_async() {
         return Err("unsafe and async methods are not supported".into());
+    }
+    if generic_impl {
+        return instantiate(tcx, item, impl_id, diagnostics);
     }
     let env = ty::TypingEnv::non_body_analysis(tcx, id);
     let owner_ty = tcx.normalize_erasing_regions(env, tcx.type_of(impl_id).instantiate_identity());
@@ -110,17 +131,120 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
     {
         return Err("owner must be a public crate-root struct with public i32/bool fields".into());
     }
-    let owner = tcx.def_path_str(owner_def.did());
-    let path = format!("{owner}::{}", item.ident.name);
-    if !valid_path(&path) {
-        return Err("unsupported Rust identifier in callable path".into());
-    }
+    let owner = ValueType::Struct(tcx.def_path_str(owner_def.did()));
     let src_file_path = crate::hir::source_path(tcx, item.span)?;
     if src_file_path != crate::hir::source_path(tcx, *span)? {
         return Err("owner and methods must be in the same source file".into());
     }
     let original = tcx.fn_sig(id).instantiate_identity();
-    let sig = tcx.normalize_erasing_regions(env, original).skip_binder();
+    let sig = tcx.normalize_erasing_regions(env, original);
+    build(
+        tcx,
+        item,
+        owner_ty,
+        owner,
+        src_file_path,
+        original.skip_normalization(),
+        sig,
+    )
+}
+
+fn instantiate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    item: &ImplItem<'_>,
+    impl_id: DefId,
+    diagnostics: bool,
+) -> Result<Method, String> {
+    let id = item.owner_id.def_id.to_def_id();
+    crate::generic::check_bounds(tcx, impl_id)?;
+    crate::generic::check_simple_clauses(tcx, id)?;
+    let owner = tcx.type_of(impl_id);
+    let identity = owner.instantiate_identity().skip_normalization();
+    let TyKind::Adt(def, args) = identity.kind() else {
+        return Err("generic impl owner must be a named struct with one type parameter".into());
+    };
+    let [param] = args.as_slice() else {
+        return Err("generic impl owner must take exactly one type argument".into());
+    };
+    let Some(owner_id) = def.did().as_local() else {
+        return Err("generic impl owner is not local".into());
+    };
+    if !matches!(param.as_type().map(|ty| ty.kind()), Some(TyKind::Param(param)) if param.index == 0)
+    {
+        return Err("generic impl owner must use the impl type parameter directly".into());
+    }
+    let source = crate::hir::source_path(tcx, item.span)?;
+    let mut chosen = None;
+    for argument in ScalarArgument::SUPPORTED {
+        let candidate = (|| {
+            let args = crate::generic::scalar_args(tcx, argument);
+            crate::generic::prove_bounds(tcx, impl_id, args)?;
+            crate::generic::prove_bounds(tcx, id, args)?;
+            let target = crate::generic_struct::definition(tcx, owner_id, argument)?;
+            if target.src_file_path != source {
+                return Err("owner and methods must be in the same source file".into());
+            }
+            let env = ty::TypingEnv::fully_monomorphized();
+            let owner_ty = tcx.normalize_erasing_regions(env, owner.instantiate(tcx, args));
+            let original = tcx.fn_sig(id).instantiate(tcx, args);
+            let signature = tcx
+                .try_normalize_erasing_regions(env, original)
+                .map_err(|_| "could not resolve method signature type projection")?;
+            build(
+                tcx,
+                item,
+                owner_ty,
+                ValueType::GenericStruct(target.ty),
+                source.clone(),
+                original.skip_normalization(),
+                signature,
+            )
+        })();
+        match candidate {
+            Ok(method) if chosen.is_none() => {
+                chosen = Some(method);
+                if !diagnostics {
+                    break;
+                }
+            }
+            Ok(method) => eprintln!(
+                "rusty-unit-driver: associated: skipping {}: only one instantiation per MIR body is selected",
+                method.path,
+            ),
+            Err(reason) if diagnostics => eprintln!(
+                "rusty-unit-driver: associated: skipping {}::<{}>::{}: {reason}",
+                tcx.def_path_str(owner_id),
+                argument.rust_name(),
+                item.ident.name,
+            ),
+            Err(_) => {}
+        }
+    }
+    chosen.ok_or_else(|| "no admissible concrete impl method".into())
+}
+
+fn build<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    item: &ImplItem<'_>,
+    owner_ty: Ty<'tcx>,
+    owner: ValueType,
+    src_file_path: String,
+    original: ty::PolyFnSig<'tcx>,
+    signature: ty::PolyFnSig<'tcx>,
+) -> Result<Method, String> {
+    let generic_owner = match &owner {
+        ValueType::GenericStruct(ty) if ty.valid_path() => Some(ty.clone()),
+        ValueType::Struct(name) if valid_path(name) => None,
+        _ => return Err("unsupported Rust identifier in owner path".into()),
+    };
+    let owner_key = owner.owned_struct_key().unwrap().into_owned();
+    let name = item.ident.name.as_str();
+    if !valid_path(name) {
+        return Err("unsupported Rust identifier in callable path".into());
+    }
+    let path = format!("{owner_key}::{name}");
+    let id = item.owner_id.def_id.to_def_id();
+    let sig = signature.skip_binder();
     if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
         return Err("non-Rust ABIs and variadic methods are not supported".into());
     }
@@ -158,9 +282,9 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
         .zip(original_inputs)
         .map(|(&ty, &original)| {
             if let TyKind::Ref(_, inner, mutability) = ty.kind() {
-                if *inner == owner_ty && call_lifetime(original) {
+                if generic_owner.is_none() && *inner == owner_ty && call_lifetime(original) {
                     return Ok(ValueType::Reference {
-                        owner: owner.clone(),
+                        owner: owner_key.clone(),
                         mutable: mutability.is_mut(),
                     });
                 }
@@ -172,7 +296,7 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
     let output = if result.is_unit() {
         Output::Unit
     } else if result == owner_ty {
-        Output::Value(ValueType::Struct(owner.clone()))
+        Output::Value(owner)
     } else if let Some(ty) = scalar(result) {
         Output::Value(ty)
     } else {
@@ -183,7 +307,8 @@ pub fn method(tcx: TyCtxt<'_>, item: &ImplItem<'_>) -> Result<Method, String> {
         src_file_path,
         is_public: true,
         call: MethodSignature {
-            owner,
+            owner: owner_key,
+            generic_owner,
             receiver,
             signature: Signature { parameters, output },
         },

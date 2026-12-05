@@ -66,7 +66,8 @@ crate code and is not a security sandbox. Windows execution is not supported yet
   individual scalar programs remain IR v1, struct programs use IR v2, and
   associated programs use IR v3 with a separate method signature catalog;
   programs that use borrow bindings and scopes use IR v4; explicit generic calls
-  use IR v5 and the typed generic catalog; generic struct construction uses IR v6.
+  use IR v5 and the typed generic catalog; generic struct construction uses
+  IR v6, and associated calls on generic owners use IR v7.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -158,3 +159,16 @@ Runs that generate a generic construction use schema 6 for the summary and IR
 container. They do not add a generic function type argument to the consumer:
 `consume_i32` itself is not generic. When no such candidates are generated,
 older schemas omit these extra structs and signatures.
+
+## Generic inherent-method milestone
+
+`make generic-method-example` generates `Packet::<i32>::new → read → update
+→ read → finish`. The driver resolves the example's `Measure::Reading` to
+`i32`, and the fixture checks that the post-update read observes a change.
+Runs that generate these calls use schema 7 for the summary and typed IR.
+The same validated program reruns without the monitor in the archive.
+
+The raw trace labels each generic MIR body by the chosen method path, including
+if user code indirectly calls it with another type. Coverage for that body is
+credited only to a generated test that explicitly selects the method. The
+trace does not distinguish monomorphizations within such a test.

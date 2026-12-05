@@ -39,8 +39,10 @@ The engine supports dependency-free standalone libraries, crate-root free
 functions with i32 or supported public struct parameters, and bounded inherent
 method sequences on those structs. It also checks scalar instantiations of
 simple generic free functions and constructs concrete generic named structs
-for supported by-value consumers. Try `make struct-example`, `make method-example`,
-`make borrow-example`, `make generic-example`, or `make generic-struct-example`.
+for supported by-value consumers and inherent method sequences. Try
+`make struct-example`, `make method-example`, `make borrow-example`,
+`make generic-example`, `make generic-struct-example`, or
+`make generic-method-example` for a generic impl with an associated return type.
 This is a bounded random-search baseline, not DynaMOSA.
 Generated tests do not infer assertions. The engine saves the validated typed
 programs in `test-cases.json`. References are limited to scoped loans and

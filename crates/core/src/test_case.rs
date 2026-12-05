@@ -122,6 +122,13 @@ pub enum Statement {
         arguments: Vec<ValueId>,
         result: Option<ValueId>,
     },
+    GenericAssociatedCall {
+        owner: GenericStructType,
+        function: String,
+        receiver: Option<ValueId>,
+        arguments: Vec<ValueId>,
+        result: Option<ValueId>,
+    },
     GenericCall {
         function: String,
         type_argument: ScalarArgument,
@@ -322,7 +329,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=6) {
+        if !matches!(self.schema_version, 1..=7) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -417,22 +424,50 @@ impl TestCase {
                     receiver,
                     arguments,
                     result,
+                }
+                | Statement::GenericAssociatedCall {
+                    function,
+                    receiver,
+                    arguments,
+                    result,
+                    ..
                 } => {
-                    if self.schema_version < 3 || !valid_path(function) {
-                        return Err(format!(
-                            "statement {index}: associated calls require IR v3 or newer and a valid callable path"
-                        ));
-                    }
-                    let method = methods.get(function).ok_or_else(|| {
-                        format!("statement {index}: unknown associated function {function}")
+                    let (path, concrete) = if let Statement::GenericAssociatedCall {
+                        owner, ..
+                    } = statement
+                    {
+                        if self.schema_version < 7
+                            || !owner.valid_path()
+                            || !valid_path(function)
+                            || function.contains("::")
+                        {
+                            return Err(format!(
+                                "statement {index}: generic associated calls require IR v7 and a valid owner and method name"
+                            ));
+                        }
+                        (Cow::Owned(owner.method_path(function)), Some(owner))
+                    } else {
+                        if self.schema_version < 3 || !valid_path(function) {
+                            return Err(format!(
+                                "statement {index}: associated calls require IR v3 or newer and a valid callable path"
+                            ));
+                        }
+                        (Cow::Borrowed(function.as_str()), None)
+                    };
+                    let method = methods.get(path.as_ref()).ok_or_else(|| {
+                        format!("statement {index}: unknown associated function {path}")
                     })?;
-                    if function.rsplit_once("::").map(|(owner, _)| owner)
-                        != Some(method.owner.as_str())
+                    if method.generic_owner.as_ref() != concrete
+                        || path.rsplit_once("::").map(|(owner, _)| owner)
+                            != Some(method.owner.as_str())
                         || !structs.contains_key(&method.owner)
                     {
                         return Err(format!("statement {index}: invalid callable owner"));
                     }
-                    let owner = ValueType::Struct(method.owner.clone());
+                    let owner = match concrete {
+                        Some(ty) => ValueType::GenericStruct(ty.clone()),
+                        None => ValueType::Struct(method.owner.clone()),
+                    };
                     match (method.receiver, receiver) {
                         (ReceiverMode::Static, None) => {}
                         (ReceiverMode::Static, Some(_)) | (_, None) => {
@@ -605,6 +640,14 @@ impl TestCase {
                 Statement::AssociatedCall {
                     function, receiver, ..
                 } if methods[function].receiver == ReceiverMode::Mutable => *receiver,
+                Statement::GenericAssociatedCall {
+                    owner,
+                    function,
+                    receiver,
+                    ..
+                } if methods[&owner.method_path(function)].receiver == ReceiverMode::Mutable => {
+                    *receiver
+                }
                 Statement::Borrow {
                     source,
                     mutable: true,
@@ -638,6 +681,12 @@ impl TestCase {
                     result,
                     ..
                 }
+                | Statement::GenericAssociatedCall {
+                    function,
+                    arguments,
+                    result,
+                    ..
+                }
                 | Statement::GenericCall {
                     function,
                     arguments,
@@ -646,9 +695,17 @@ impl TestCase {
                 } => {
                     let destination = result.map(binding).unwrap_or_else(|| "_".into());
                     let mut args = Vec::new();
+                    let path = match statement {
+                        Statement::GenericAssociatedCall { owner, .. } => {
+                            Cow::Owned(owner.method_path(function))
+                        }
+                        _ => Cow::Borrowed(function.as_str()),
+                    };
                     let (signature, type_argument) =
-                        if let Statement::AssociatedCall { receiver, .. } = statement {
-                            let method = &methods[function];
+                        if let Statement::AssociatedCall { receiver, .. }
+                        | Statement::GenericAssociatedCall { receiver, .. } = statement
+                        {
+                            let method = &methods[path.as_ref()];
                             if let Some(id) = receiver {
                                 let prefix = match method.receiver {
                                     ReceiverMode::Owned => "",
@@ -680,7 +737,7 @@ impl TestCase {
                         .map(|ty| format!("::<{}>", ty.rust_name()))
                         .unwrap_or_default();
                     text.push_str(&format!(
-                        "let {destination} = crate::{function}{type_argument}({arguments});\n"
+                        "let {destination} = crate::{path}{type_argument}({arguments});\n"
                     ));
                 }
                 Statement::Construct { result, fields, .. }

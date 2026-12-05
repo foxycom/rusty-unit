@@ -48,6 +48,10 @@ impl GenericStructType {
     pub fn rust_path(&self) -> String {
         format!("{}::<{}>", self.path, self.type_argument.rust_name())
     }
+
+    pub fn method_path(&self, method: &str) -> String {
+        format!("{}::{method}", self.rust_path())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

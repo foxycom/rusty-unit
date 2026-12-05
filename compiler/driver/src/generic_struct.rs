@@ -33,7 +33,7 @@ pub fn definitions(tcx: TyCtxt<'_>) -> Vec<StructTarget> {
     structs
 }
 
-fn definition(
+pub fn definition(
     tcx: TyCtxt<'_>,
     id: LocalDefId,
     type_argument: ScalarArgument,

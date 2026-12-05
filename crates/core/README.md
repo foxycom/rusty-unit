@@ -41,9 +41,11 @@ argument. The validator uses the compiler catalog's concrete signature and
 rejects unapproved arguments before rendering Rust. IR v6 adds named generic
 struct construction with a typed scalar argument and field types checked
 against the exact instantiation. `Packet<i32>` and `Packet<bool>` are distinct
-owned values; both are conservatively moved on by-value use. IR v1–v5 programs
-still validate and render as before. Reference returns, reference fields and
-generic impls are not represented. Unknown free-function return types can only be
+owned values; both are conservatively moved on by-value use. IR v7 records
+the concrete owner and method name on generic associated calls. Receiver
+validation uses that exact owned type, while return types are already
+resolved by the driver. IR v1–v6 programs still validate and render as before.
+Reference returns and reference fields are not represented. Unknown free-function return types can only be
 discarded, never bound as a scalar.
 
 This does not change the existing HIR/MIR contracts or experiment storage.

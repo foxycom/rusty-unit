@@ -60,11 +60,12 @@ impl Ignored for Point {
     fn trait_method(&self) {}
 }
 
-pub struct Generic<T> {
+pub struct Generic<T, U> {
     pub value: T,
+    pub other: U,
 }
 
-impl<T> Generic<T> {
+impl<T, U> Generic<T, U> {
     pub fn generic_impl(&self) {}
 }
 

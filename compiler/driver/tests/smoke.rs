@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod associated;
 #[path = "smoke/generic.rs"]
 mod generic;
+#[path = "smoke/generic_methods.rs"]
+mod generic_methods;
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_rusty-unit-driver");
 const RUSTC: &str = env!("RUSTY_UNIT_RUSTC");

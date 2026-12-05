@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::generic::GenericStructType;
 use crate::test_case::{Signature, ValueType};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +20,8 @@ pub enum ReceiverMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MethodSignature {
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generic_owner: Option<GenericStructType>,
     pub receiver: ReceiverMode,
     pub signature: Signature,
 }
