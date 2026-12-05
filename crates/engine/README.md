@@ -25,8 +25,17 @@ source crate; neither existing runs nor original source files are overwritten.
 
 ## Scope
 
-The first engine supports a single standalone, dependency-free library without
-Cargo features, build scripts, symlinks or special files. It generates calls to
+The engine supports one standalone Cargo package with a library target. It uses
+the package's default Cargo features and accepts registry dependencies already
+in the local Cargo cache. Prepare dependencies with `cargo fetch --locked` from
+the source package when it ships a lockfile; otherwise use `cargo fetch`.
+RustyUnit itself runs Cargo offline. It reuses the copied lockfile without
+updating it, or resolves one offline in the copy if none exists. The driver
+wraps only the workspace package, not its registry dependencies.
+
+Multi-package workspaces, path and Git dependencies (including overrides),
+primary build scripts and proc-macro targets, symlinks and special files are
+not yet supported. It generates calls to
 crate-root free functions with `i32` or supported named struct arguments. Structs
 must be non-generic, crate-root declarations with public i32/bool fields in the
 library source file. Each is freshly constructed and passed once by value.

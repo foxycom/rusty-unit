@@ -259,20 +259,22 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     let packages = metadata["packages"]
         .as_array()
         .ok_or("invalid Cargo metadata")?;
-    if packages.len() != 1
-        || !packages[0]["dependencies"]
-            .as_array()
-            .ok_or("invalid dependencies")?
-            .is_empty()
-        || packages[0]["features"]
-            .as_object()
-            .is_some_and(|f| !f.is_empty())
+    let [package] = packages.as_slice() else {
+        return Err("engine requires a single standalone Cargo package".into());
+    };
+    let dependencies = package["dependencies"]
+        .as_array()
+        .ok_or("invalid dependencies")?;
+    if dependencies
+        .iter()
+        .any(|dependency| !is_registry_source(&dependency["source"]))
     {
         return Err(
-            "initial engine supports one dependency-free package without Cargo features".into(),
+            "only registry dependencies are supported; path and git dependencies are not supported"
+                .into(),
         );
     }
-    let targets = packages[0]["targets"].as_array().ok_or("invalid targets")?;
+    let targets = package["targets"].as_array().ok_or("invalid targets")?;
     if targets.iter().any(|t| {
         t["kind"]
             .as_array()
@@ -305,6 +307,27 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     if !library_source.starts_with(&work) {
         return Err("library source must be inside the crate copy".into());
     }
+    if !work.join("Cargo.lock").exists() {
+        runner.run("lockfile", &["generate-lockfile", "--offline"], &[])?;
+    }
+    if !dependencies.is_empty() {
+        // Check the resolved graph too: a registry declaration can be overridden
+        // by a patch pointing outside the copy.
+        runner.run(
+            "dependencies",
+            &["metadata", "--offline", "--locked", "--format-version", "1"],
+            &[],
+        )?;
+        let resolved: Value = read_json(&output.join("dependencies.stdout"))?;
+        let resolved_packages = resolved["packages"]
+            .as_array()
+            .ok_or("invalid resolved Cargo metadata")?;
+        if resolved_packages.iter().any(|dependency| {
+            dependency["id"] != package["id"] && !is_registry_source(&dependency["source"])
+        }) {
+            return Err("all resolved dependencies must come from a registry; path and git overrides are not supported".into());
+        }
+    }
     let hir_path = output.join("hir.json");
     let methods_path = output.join("associated.json");
     let generic_path = output.join("generic.json");
@@ -326,7 +349,11 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     if uses_constant_seeds {
         analysis_env.push(("RU_MIR_COMPARISON_CONSTANTS", "1".into()));
     }
-    runner.run("analysis", &["check", "--offline", "--lib"], &analysis_env)?;
+    runner.run(
+        "analysis",
+        &["check", "--offline", "--locked", "--lib"],
+        &analysis_env,
+    )?;
     let hir: Value = read_json(&hir_path)?;
     let mir: Analysis = read_json(&mir_path)?;
     if !matches!(mir.schema_version, 1 | 2) || mir.name != crate_name {
@@ -935,7 +962,14 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     fs::remove_file(runtime_dir.join("branch_distance.rs")).map_err(|e| e.to_string())?;
     runner.run(
         "verification",
-        &["test", "--offline", "--lib", "--", "rusty_tests::case_"],
+        &[
+            "test",
+            "--offline",
+            "--locked",
+            "--lib",
+            "--",
+            "rusty_tests::case_",
+        ],
         &[],
     )?;
     if let Some(dynamic) = dynamic {
@@ -1060,6 +1094,7 @@ impl BatchContext<'_> {
             &[
                 "test",
                 "--offline",
+                "--locked",
                 "--lib",
                 "--message-format=json",
                 "--",
@@ -1193,6 +1228,12 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn is_registry_source(source: &Value) -> bool {
+    source
+        .as_str()
+        .is_some_and(|source| source.starts_with("registry+"))
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir(to).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
@@ -1321,8 +1362,8 @@ impl Runner {
             .current_dir(&self.root)
             .env("RUSTUP_TOOLCHAIN", toolchain())
             .env("CARGO_TARGET_DIR", target.unwrap_or(&stage_target))
-            .env("RUSTC_WRAPPER", &self.driver)
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", &self.driver)
             .env_remove("RUSTC")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")

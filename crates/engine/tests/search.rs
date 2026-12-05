@@ -108,6 +108,63 @@ fn assert_archived_program(archive: &str, program: &str) {
 }
 
 #[test]
+fn registry_dependency_and_default_features_replay_with_the_same_lockfile() {
+    let source = r#"
+#[cfg(not(feature = "enabled"))]
+compile_error!("Cargo did not enable the default feature");
+
+pub fn decode(input: i32) -> i32 {
+    use serde::Deserialize;
+    let value = serde::de::value::I32Deserializer::<serde::de::value::Error>::new(input);
+    i32::deserialize(value).unwrap()
+}
+"#;
+    let fixture = Fixture::new(source);
+    let input = fixture.0.join("input");
+    let manifest = input.join("Cargo.toml");
+    let mut cargo_toml = fs::read_to_string(&manifest).unwrap();
+    cargo_toml.push_str(
+        "\n[dependencies]\nserde = \"1\"\n[features]\ndefault = [\"enabled\"]\nenabled = []\n",
+    );
+    fs::write(&manifest, cargo_toml).unwrap();
+    let lockfile = std::process::Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(&input)
+        .env("RUSTUP_TOOLCHAIN", rusty_unit_engine::toolchain())
+        .output()
+        .unwrap();
+    assert!(
+        lockfile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lockfile.stderr)
+    );
+    let lock_before = fs::read(input.join("Cargo.lock")).unwrap();
+
+    let mut config = fixture.config("registry");
+    config.samples = 4;
+    let summary = search(config).unwrap();
+    assert_eq!(summary.passed, 4);
+    assert!(!summary.archive.is_empty());
+    let root = fixture.0.join("registry");
+    assert_eq!(fs::read(input.join("Cargo.lock")).unwrap(), lock_before);
+    assert_eq!(
+        fs::read(root.join("crate/Cargo.lock")).unwrap(),
+        lock_before
+    );
+    assert_eq!(
+        fs::read_to_string(input.join("src/lib.rs")).unwrap(),
+        source
+    );
+    let mir: Analysis = serde_json::from_slice(&fs::read(root.join("mir.json")).unwrap()).unwrap();
+    assert_eq!(mir.name, "engine_fixture");
+    assert!(mir.functions.iter().any(|body| body.name == "decode"));
+    let replay = fs::read_to_string(root.join("verification.stdout")).unwrap();
+    for archived in summary.archive {
+        assert!(replay.contains(&format!("rusty_tests::case_{} ... ok", archived.id)));
+    }
+}
+
+#[test]
 fn method_search_runs_the_same_typed_sequence_with_and_without_instrumentation() {
     use rusty_unit_core::associated::MethodSignatures;
     use rusty_unit_core::test_case::{Signatures, Structs, TestCase};

@@ -376,14 +376,15 @@ reference components as their rules are captured by modern tests; see `legacy/RE
 
 ## Using RustyUnit on other crates
 
-The CLI can already analyze, generate and replay tests for a local standalone
-library with supported signatures, no dependencies, no Cargo features, and no
-build script. Driver-only HIR/MIR export can be used separately from generation.
-For broader use, prioritize:
+The CLI can analyze, generate and replay tests for a local standalone library
+with supported signatures, cached registry dependencies and default Cargo
+features. It reuses the copied lockfile for analysis, execution and replay
+without updating it. Driver-only HIR/MIR export can be used separately from
+generation. For broader use, prioritize:
 
-1. Select the Cargo package/library and feature set explicitly. Start with one
-   standalone dependency-bearing library; preserve its lockfile and directory
-   layout, then cover workspace members and local path dependencies.
+1. Select the Cargo package/library and feature set explicitly. Registry
+   dependencies for standalone libraries are covered; extend to workspace
+   members and local path dependencies next.
 2. Expand callable discovery and typed inputs against a real target crate.
    Report which APIs were skipped and why before expanding generation policy.
 3. Make verified test modules easy to import into the original crate. Keep
@@ -404,6 +405,16 @@ against corpus code, not against the complete benchmark packages. At seed 42
 and 64 DynaMOSA candidates each, the three `time` year utilities replayed six
 archived tests with 22/22 normal-flow blocks covered. The standalone
 `toycrate` `alohomora` function replayed four tests with 17/20 blocks covered.
+
+### Current crates.io releases
+
+The historical corpus was kept unchanged. With registry dependency support,
+the unmodified releases `gamie 0.14.0`, `humantime 2.4.0`, `quick-xml 0.42.0`,
+and `time 0.3.55` reached HIR/MIR export with their default features, but none
+exposed a callable eligible for the current generator. `lsd 1.2.0` is blocked by
+its primary build script, and `tight 1.0.1` has no library target. The registry
+returned 404 for `toycrate`; keep the local fixture. A registry-backed
+integration test verifies generation and replay without lockfile changes.
 
 ## Deferred decision: serverless experiment storage
 
