@@ -430,9 +430,13 @@ With DynaMOSA, seed 42 and 96 candidates, `parse_duration`, `parse_rfc3339` and
 `parse_rfc3339_weak` yielded 13 archived tests and 150/179 covered normal-flow
 blocks among selected bodies. All archived tests passed without instrumentation.
 Valid and invalid inputs were exercised; the run did not infer correctness
-assertions or generate new strings from branch fitness. The next parser-specific
-extension is broader string generation and selection, or explicit assertions
-provided by the caller.
+assertions or generate new strings from branch fitness.
+
+The [function-specific corpus](experiments/humantime-corpus.json) improves that
+same seed-42, 96-candidate run to 171/179 blocks. All 21 additional blocks are
+in `date::parse_rfc3339_weak`, no previously covered block was lost, and all
+28 archived tests passed uninstrumented replay. The built-in corpus remains
+the default for unlisted parser paths.
 
 ## Deferred decision: serverless experiment storage
 

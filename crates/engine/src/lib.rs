@@ -40,6 +40,12 @@ pub struct CargoFeatures {
     pub no_default_features: bool,
 }
 
+#[derive(Default)]
+pub struct SearchOptions {
+    pub cargo_features: CargoFeatures,
+    pub parser_corpus: Option<PathBuf>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Algorithm {
     #[default]
@@ -208,10 +214,33 @@ pub fn search_with_cargo_features(
     algorithm: Algorithm,
     cargo_features: CargoFeatures,
 ) -> Result<Summary> {
+    search_with_options(
+        config,
+        algorithm,
+        SearchOptions {
+            cargo_features,
+            ..SearchOptions::default()
+        },
+    )
+}
+
+pub fn search_with_options(
+    config: Config,
+    algorithm: Algorithm,
+    options: SearchOptions,
+) -> Result<Summary> {
     if !(1..=10000).contains(&config.samples) || !(1..=3600).contains(&config.timeout_seconds) {
         return Err("samples must be 1..10000 and timeout-seconds 1..3600".into());
     }
     let input = config.input.canonicalize().map_err(|e| e.to_string())?;
+    let corpus: BTreeMap<String, Vec<String>> = options
+        .parser_corpus
+        .as_ref()
+        .map(|path| {
+            read_json(path).map_err(|error| format!("parser corpus {}: {error}", path.display()))
+        })
+        .transpose()?
+        .unwrap_or_default();
     let driver = config
         .driver
         .canonicalize()
@@ -240,7 +269,7 @@ pub fn search_with_cargo_features(
         root: work.clone(),
         output: output.clone(),
         driver,
-        cargo_features,
+        cargo_features: options.cargo_features,
         timeout: Duration::from_secs(config.timeout_seconds),
         stage: 0,
     };
@@ -674,6 +703,22 @@ pub fn search_with_cargo_features(
         );
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
+    for (name, inputs) in &corpus {
+        if !functions
+            .iter()
+            .any(|target| target.name == *name && target.layout.as_slice() == [ValueType::Str])
+        {
+            return Err(format!(
+                "parser corpus target {name} is not an eligible string parser"
+            ));
+        }
+        if inputs.is_empty() {
+            return Err(format!("parser corpus target {name} has no inputs"));
+        }
+    }
+    if options.parser_corpus.is_some() {
+        write_json(&output.join("parser-corpus.json"), &json!(corpus))?;
+    }
     let mut originals = BTreeMap::new();
     for source in functions.iter().map(|f| &f.source).chain([&library_source]) {
         let content = fs::read_to_string(source).map_err(|e| e.to_string())?;
@@ -779,8 +824,13 @@ pub fn search_with_cargo_features(
         let id = index as u64 + 1;
         let target_index = index % functions.len();
         let visit = index / functions.len();
-        let string_argument = (target.layout.as_slice() == [ValueType::Str])
-            .then(|| seeding::parser_input(config.seed, visit));
+        let string_argument = (target.layout.as_slice() == [ValueType::Str]).then(|| {
+            seeding::parser_input(
+                corpus.get(&target.name).map(Vec::as_slice),
+                config.seed,
+                visit,
+            )
+        });
         let callable_seed = callable_seeds
             .get(target_index)
             .and_then(Option::as_ref)

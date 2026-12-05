@@ -108,6 +108,41 @@ fn assert_archived_program(archive: &str, program: &str) {
 }
 
 #[test]
+fn cli_uses_function_corpora_without_replacing_other_parsers() {
+    let fixture = Fixture::new("pub fn a(_: &str) {} pub fn b(_: &str) {}");
+    let corpus = fixture.0.join("corpus.json");
+    let configured = serde_json::json!({"a": ["custom 1", "custom 2"]});
+    fs::write(&corpus, serde_json::to_vec(&configured).unwrap()).unwrap();
+    let output = fixture.0.join("custom");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rusty-unit"))
+        .args(["search", "--crate"])
+        .arg(fixture.0.join("input"))
+        .arg("--output")
+        .arg(&output)
+        .args(["--seed", "1", "--samples", "4", "--parser-corpus"])
+        .arg(&corpus)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+    let inputs: Vec<_> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| case["string_argument"].as_str().unwrap())
+        .collect();
+    assert_eq!(inputs, ["custom 2", " ", "custom 1", "0"]);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("parser-corpus.json")).unwrap()).unwrap();
+    assert_eq!(saved, configured);
+}
+
+#[test]
 fn nested_parser_with_opaque_result_generates_and_replays_string_tests() {
     let fixture = Fixture::new(
         r#"

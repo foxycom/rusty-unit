@@ -75,6 +75,13 @@ crossover do not generate string offspring. The tests exercise valid and
 invalid inputs without asserting a particular result. Exact string values are
 saved in `test-cases.json` IR v8 and `summary.json`'s optional `string_argument`.
 
+Use `--parser-corpus PATH` to replace the corpus for individual functions. The
+file is a JSON object from crate-relative parser paths to non-empty arrays of
+strings, for example `{"duration::parse_duration":["1s","-1s",""]}`.
+Paths not eligible for string generation are rejected. Unlisted eligible
+functions still use the built-in corpus. The input file is saved as
+`parser-corpus.json` in the run directory.
+
 ### Constant seeding
 
 `--algorithm constant-seeding` requests MIR schema 2 to read resolved `i32`
