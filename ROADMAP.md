@@ -57,6 +57,7 @@ does not replace the full legacy typed test-case model or search policy.
 - [x] Use integer arm fitness for fixed-target selection.
 - [x] Extend DynaMOSA activation to unambiguous integer arm prerequisites.
 - [x] Format generated Rust tests before export.
+- [x] Generate tests for callable parsers with one shared string argument.
 - [ ] Verify remaining legacy operator and search parity before retiring the references.
 
 ## Next milestones and acceptance criteria
@@ -421,9 +422,17 @@ Explicit feature selection was also tried on the same releases:
 `quick-xml --features serialize`, and `time --features parsing,formatting`.
 Cargo resolved the requested features and all three exported MIR. The latter
 two exported nine and six bodies respectively, up from six and three; none
-offered an eligible test target. For a first parser-focused slice, use
-`humantime` and add support for module-qualified callables, `&str` inputs, and
-ignored opaque `Result` returns.
+offered an eligible test target at that point.
+
+The parser milestone verified the unchanged `humantime 2.4.0` release with
+module-qualified calls, IR v8 string literals and discarded opaque results.
+With DynaMOSA, seed 42 and 96 candidates, `parse_duration`, `parse_rfc3339` and
+`parse_rfc3339_weak` yielded 13 archived tests and 150/179 covered normal-flow
+blocks among selected bodies. All archived tests passed without instrumentation.
+Valid and invalid inputs were exercised; the run did not infer correctness
+assertions or generate new strings from branch fitness. The next parser-specific
+extension is broader string generation and selection, or explicit assertions
+provided by the caller.
 
 ## Deferred decision: serverless experiment storage
 

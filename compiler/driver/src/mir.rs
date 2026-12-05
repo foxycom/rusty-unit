@@ -32,8 +32,14 @@ impl Options {
         let mut functions = Vec::new();
         let mut ids = BTreeSet::new();
         let mut comparison_constants = BTreeMap::new();
+        let mut string_targets = BTreeSet::new();
         let free = tcx.hir_crate_items(()).free_items().filter_map(|item_id| {
             let item = tcx.hir_item(item_id);
+            if let Some((name, source)) = crate::hir::string_target(tcx, item) {
+                string_targets.insert(name.clone());
+                let global_id = name.replace("::", "__");
+                return Some((item.owner_id.def_id, name, global_id, source));
+            }
             let function = crate::hir::function(tcx, item).ok()?;
             Some((
                 item.owner_id.def_id,
@@ -170,6 +176,7 @@ impl Options {
             mir_stage: "optimized_mir".into(),
             functions,
             comparison_constants,
+            string_targets,
         };
         crate::output::write(
             &self.output,

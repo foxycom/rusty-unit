@@ -129,6 +129,7 @@ impl Statement {
     fn result(&self) -> Option<ValueId> {
         match self {
             Self::Literal { result, .. }
+            | Self::StringLiteral { result, .. }
             | Self::Construct { result, .. }
             | Self::ConstructGeneric { result, .. }
             | Self::Borrow { result, .. } => Some(*result),
@@ -162,7 +163,10 @@ impl Statement {
                 arguments.iter().any(|id| values.contains(id))
             }
             Self::Borrow { source, .. } => values.contains(source),
-            Self::BeginScope | Self::EndScope | Self::Literal { .. } => false,
+            Self::BeginScope
+            | Self::EndScope
+            | Self::Literal { .. }
+            | Self::StringLiteral { .. } => false,
         }
     }
 
@@ -172,7 +176,7 @@ impl Statement {
             Some(())
         };
         match self {
-            Self::Literal { result, .. } => shift(result)?,
+            Self::Literal { result, .. } | Self::StringLiteral { result, .. } => shift(result)?,
             Self::Borrow { result, source, .. } => {
                 shift(result)?;
                 shift(source)?;

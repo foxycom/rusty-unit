@@ -37,6 +37,44 @@ fn case(statements: Vec<S>) -> TestCase {
 }
 
 #[test]
+fn string_literals_escape_rust_syntax_and_opaque_results_cannot_bind() {
+    let signatures = [(
+        "parser::parse".into(),
+        Signature {
+            parameters: vec![Ty::Str],
+            output: Output::DiscardOnly,
+        },
+    )]
+    .into();
+    let input = "föo\"\\\n\0";
+    let program = TestCase::from_string_input("parser::parse", input.into(), &signatures).unwrap();
+    assert_eq!(program.schema_version, 8);
+    let mut decoded = program;
+    assert_eq!(
+        decoded.render_rust(&signatures).unwrap(),
+        format!("let value_0: &str = {input:?};\nlet _ = crate::parser::parse(value_0);\n")
+    );
+    decoded.schema_version = 7;
+    assert!(
+        decoded
+            .render_rust(&signatures)
+            .unwrap_err()
+            .contains("IR v8")
+    );
+    decoded.schema_version = 8;
+    let S::Call { result, .. } = &mut decoded.statements[1] else {
+        unreachable!();
+    };
+    *result = Some(V(1));
+    assert!(
+        decoded
+            .render_rust(&signatures)
+            .unwrap_err()
+            .contains("return value cannot be bound")
+    );
+}
+
+#[test]
 fn scalars_are_reusable_and_call_results_are_typed() {
     let program = case(vec![
         S::Literal {

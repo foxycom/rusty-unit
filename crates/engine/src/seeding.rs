@@ -6,6 +6,44 @@ use rusty_unit_core::test_case::{FactoryInput, Signature, Structs, ValueType};
 
 use crate::{Random, scalar_layout};
 
+/// Bounded, deterministic seeds for text parsers. These are inputs, not oracles.
+pub(super) fn parser_input(seed: u64, visit: usize) -> &'static str {
+    const CORPUS: &[&str] = &[
+        "",
+        " ",
+        "0",
+        "0s",
+        "1ns",
+        "999ms",
+        "1s",
+        "1h 30m",
+        "2 days",
+        "2w",
+        "1month",
+        "1h30m",
+        "1.5s",
+        "-1s",
+        "1x",
+        "999999999999999999999999s",
+        "1970-01-01T00:00:00Z",
+        "2000-02-29T12:34:56.123Z",
+        "2024-01-01 12:34:56",
+        "2024-01-01T00:00:00+00:00",
+        "1900-02-29T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "2024-13-01T00:00:00Z",
+        "2024-01-01T24:00:00Z",
+        "text",
+        "é",
+        "1µs",
+        "\"quoted\"",
+        "line\nbreak",
+        "\0",
+    ];
+    let offset = (seed % CORPUS.len() as u64) as usize;
+    CORPUS[(offset + visit) % CORPUS.len()]
+}
+
 pub(super) struct CallableSeed<'a> {
     pub(super) factory: FactoryInput<'a>,
     field_slots: Range<usize>,

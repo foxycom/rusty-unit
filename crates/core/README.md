@@ -48,4 +48,8 @@ resolved by the driver. IR v1–v6 programs still validate and render as before.
 Reference returns and reference fields are not represented. Unknown free-function return types can only be
 discarded, never bound as a scalar.
 
+IR v8 adds an escaped string-literal statement of type `&str` and allows passing
+it to a compiler-cataloged function. Parser calls use discard-only results.
+IR v1–v7 remain valid for their original statement types.
+
 This does not change the existing HIR/MIR contracts or experiment storage.

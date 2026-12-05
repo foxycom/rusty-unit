@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,9 @@ pub struct Analysis {
     /// MIR schema 2: resolved i32 comparison operands keyed by callable path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub comparison_constants: BTreeMap<String, Vec<i32>>,
+    /// Compiler-checked paths accepting exactly one shared string slice.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub string_targets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -43,7 +43,10 @@ not yet supported. It generates calls to
 crate-root free functions with `i32` or supported named struct arguments. Structs
 must be non-generic, crate-root declarations with public i32/bool fields in the
 library source file. Each is freshly constructed and passed once by value.
-Nested functions, other parameter types and statically detected nonterminating regions are skipped.
+Other parameter types and statically detected nonterminating regions are skipped.
+The parser mode additionally handles public free functions with exactly one
+shared `&str` argument, including callable paths in modules. The result is
+discarded, including opaque types such as `Result<Duration, Error>`.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
@@ -62,6 +65,15 @@ coverage-guided evolutionary algorithm.
 seconds) applies separately to each Cargo stage. On macOS/Linux, timeouts terminate
 the entire stage process group, including test executables. This executes real
 crate code and is not a security sandbox. Windows execution is not supported yet.
+
+### String parser inputs
+
+String targets use a bounded, seed-rotated corpus of date and duration strings,
+empty input, malformed text, and escaped or Unicode characters. Every search
+mode uses this corpus for string targets; numeric seeding, mutation, and
+crossover do not generate string offspring. The tests exercise valid and
+invalid inputs without asserting a particular result. Exact string values are
+saved in `test-cases.json` IR v8 and `summary.json`'s optional `string_argument`.
 
 ### Constant seeding
 
@@ -203,7 +215,8 @@ graphs remain outside dynamic activation.
   associated programs use IR v3 with a separate method signature catalog;
   programs that use borrow bindings and scopes use IR v4; explicit generic calls
   use IR v5 and the typed generic catalog; generic struct construction uses
-  IR v6, and associated calls on generic owners use IR v7.
+  IR v6, associated calls on generic owners use IR v7, and string literals use
+  IR v8.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this

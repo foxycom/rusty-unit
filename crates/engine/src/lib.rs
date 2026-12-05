@@ -93,6 +93,8 @@ pub struct Candidate {
     pub id: u64,
     pub function: String,
     pub arguments: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub string_argument: Option<String>,
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
@@ -430,6 +432,9 @@ pub fn search_with_cargo_features(
             continue;
         };
         let name = function["name"].as_str().ok_or("invalid function name")?;
+        if mir.string_targets.contains(name) {
+            continue;
+        }
         let params = function["params"]
             .as_array()
             .ok_or("invalid function parameters")?;
@@ -483,6 +488,35 @@ pub fn search_with_cargo_features(
             _ => Output::DiscardOnly,
         };
         signatures.insert(name.into(), Signature { parameters, output });
+    }
+    for name in &mir.string_targets {
+        let body = bodies.get(name.as_str()).ok_or("missing parser MIR body")?;
+        if body.control_dependence.status != "complete"
+            || !rusty_unit_core::test_case::valid_path(name)
+        {
+            skipped.push(name.clone());
+            continue;
+        }
+        let source = Path::new(&body.src_file_path)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !source.starts_with(&work) {
+            return Err("analysis source is outside the crate copy".into());
+        }
+        let layout = vec![ValueType::Str];
+        signatures.insert(
+            name.clone(),
+            Signature {
+                parameters: layout.clone(),
+                output: Output::DiscardOnly,
+            },
+        );
+        functions.push(Callable {
+            name: name.clone(),
+            source,
+            layout,
+            method_chain: Vec::new(),
+        });
     }
     let mut generics = GenericSignatures::new();
     let mut generic_trace_ids = BTreeSet::new();
@@ -745,6 +779,8 @@ pub fn search_with_cargo_features(
         let id = index as u64 + 1;
         let target_index = index % functions.len();
         let visit = index / functions.len();
+        let string_argument = (target.layout.as_slice() == [ValueType::Str])
+            .then(|| seeding::parser_input(config.seed, visit));
         let callable_seed = callable_seeds
             .get(target_index)
             .and_then(Option::as_ref)
@@ -755,23 +791,26 @@ pub fn search_with_cargo_features(
                 .validate_with_catalogs(&signatures, &structs, &methods, &generics)
                 .is_ok()
         };
-        let crossed = if algorithm == Algorithm::Crossover && visit >= 2 {
-            let parent = index - functions.len();
-            let donor = parent - functions.len();
-            crossover::combine(
-                &programs[parent].program,
-                &programs[donor].program,
-                &target.name,
-                &mut crossover_random,
-                accepts,
-            )
-            .map(|program| (program, candidates[parent].id, candidates[donor].id))
-        } else {
-            None
-        };
+        let crossed =
+            if string_argument.is_none() && algorithm == Algorithm::Crossover && visit >= 2 {
+                let parent = index - functions.len();
+                let donor = parent - functions.len();
+                crossover::combine(
+                    &programs[parent].program,
+                    &programs[donor].program,
+                    &target.name,
+                    &mut crossover_random,
+                    accepts,
+                )
+                .map(|program| (program, candidates[parent].id, candidates[donor].id))
+            } else {
+                None
+            };
         let donor_id = crossed.as_ref().map(|(_, _, donor)| *donor);
-        let selected_offspring = selection
-            .parent(&target.name, (index - batch_start) / functions.len())
+        let selected_offspring = string_argument
+            .is_none()
+            .then(|| selection.parent(&target.name, (index - batch_start) / functions.len()))
+            .flatten()
             .and_then(|parent_id| {
                 let mut program = programs[(parent_id - 1) as usize].program.clone();
                 if program.statements.len() > 256 {
@@ -788,7 +827,13 @@ pub fn search_with_cargo_features(
         } else {
             None
         };
-        let (program, arguments, parent_id) = if let Some(parent_index) = parent_index {
+        let (program, arguments, parent_id) = if let Some(input) = string_argument {
+            (
+                TestCase::from_string_input(&target.name, input.into(), &signatures)?,
+                Vec::new(),
+                None,
+            )
+        } else if let Some(parent_index) = parent_index {
             let parent = &candidates[parent_index];
             let parent_program = &programs[parent_index].program;
             if algorithm == Algorithm::StructuralMutation {
@@ -881,6 +926,7 @@ pub fn search_with_cargo_features(
             id,
             function: target.name.clone(),
             arguments,
+            string_argument: string_argument.map(str::to_owned),
             source: target
                 .source
                 .strip_prefix(&work)
@@ -1042,11 +1088,11 @@ impl ProgramCatalogs<'_> {
             .signatures
             .iter()
             .filter(|(_, signature)| {
-                schema_version >= 6
-                    || !signature
-                        .parameters
-                        .iter()
-                        .any(|ty| matches!(ty, ValueType::GenericStruct(_)))
+                signature.parameters.iter().all(|ty| match ty {
+                    ValueType::GenericStruct(_) => schema_version >= 6,
+                    ValueType::Str => schema_version >= 8,
+                    _ => true,
+                })
             })
             .collect();
         let mut ir = json!({

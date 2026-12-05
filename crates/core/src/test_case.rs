@@ -19,6 +19,7 @@ pub struct ValueId(pub u32);
 pub enum ValueType {
     I32,
     Bool,
+    Str,
     Struct(String),
     GenericStruct(GenericStructType),
     Reference { owner: String, mutable: bool },
@@ -102,6 +103,10 @@ pub enum Statement {
         result: ValueId,
         value: Literal,
     },
+    StringLiteral {
+        result: ValueId,
+        value: String,
+    },
     Construct {
         result: ValueId,
         name: String,
@@ -158,6 +163,29 @@ pub struct FactoryInput<'a> {
 }
 
 impl TestCase {
+    pub fn from_string_input(
+        function: &str,
+        input: String,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        let program = Self {
+            schema_version: 8,
+            statements: vec![
+                Statement::StringLiteral {
+                    result: ValueId(0),
+                    value: input,
+                },
+                Statement::Call {
+                    function: function.into(),
+                    arguments: vec![ValueId(0)],
+                    result: None,
+                },
+            ],
+        };
+        program.validate_with_structs(signatures, &Structs::new())?;
+        Ok(program)
+    }
+
     /// Scalar slots follow parameter order, then field declaration order.
     pub fn from_inputs(
         function: &str,
@@ -281,6 +309,7 @@ impl TestCase {
             let value = match ty {
                 ValueType::I32 => Literal::I32(input),
                 ValueType::Bool => Literal::Bool(input != 0),
+                ValueType::Str => return Err("string literals require a string input".into()),
                 ValueType::Struct(_) | ValueType::GenericStruct(_) => {
                     return Err("nested struct generation is not supported yet".into());
                 }
@@ -388,7 +417,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=7) {
+        if !matches!(self.schema_version, 1..=8) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -398,6 +427,12 @@ impl TestCase {
         for (index, statement) in self.statements.iter().enumerate() {
             let define = match statement {
                 Statement::Literal { result, value } => Some((*result, value.ty())),
+                Statement::StringLiteral { result, .. } => {
+                    if self.schema_version < 8 {
+                        return Err(format!("statement {index}: string literals require IR v8"));
+                    }
+                    Some((*result, ValueType::Str))
+                }
                 Statement::Construct {
                     result,
                     name,
@@ -639,6 +674,11 @@ impl TestCase {
         let Output::Value(ty) = &signature.output else {
             return Err(format!("statement {index}: return value cannot be bound"));
         };
+        if *ty == ValueType::Str {
+            return Err(format!(
+                "statement {index}: string return value cannot be bound"
+            ));
+        }
         if let Some(name) = ty.owned_struct_key() {
             if self.schema_version < ty.construction_version()
                 || !structs.contains_key(name.as_ref())
@@ -728,6 +768,9 @@ impl TestCase {
                         Literal::Bool(value) => ("bool", value.to_string()),
                     };
                     text.push_str(&format!("let value_{}: {ty} = {expression};\n", result.0));
+                }
+                Statement::StringLiteral { result, value } => {
+                    text.push_str(&format!("let value_{}: &str = {value:?};\n", result.0));
                 }
                 Statement::Call {
                     function,

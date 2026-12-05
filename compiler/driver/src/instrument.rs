@@ -47,13 +47,14 @@ pub fn configure(config: &mut Config, target: &str) {
 fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx> {
     let original = ORIGINAL.get().expect("missing original MIR provider")(tcx, def);
     let name = tcx.def_path_str(def.to_def_id());
-    if name.starts_with("rusty_monitor::") || name.starts_with("rusty_tests::") {
+    if name.starts_with("rusty_monitor::") || name.split("::").any(|part| part == "rusty_tests") {
         return original;
     }
     let name = match tcx.hir_node_by_def_id(def) {
         Node::Item(item) if matches!(item.kind, ItemKind::Fn { .. }) => {
             let eligible = if tcx.generics_of(def).count() == 0 {
                 crate::hir::function(tcx, item).is_ok()
+                    || crate::hir::string_target(tcx, item).is_some()
                     || crate::generic_struct::consumer(tcx, item)
                         .is_some_and(|target| target.is_ok())
             } else {

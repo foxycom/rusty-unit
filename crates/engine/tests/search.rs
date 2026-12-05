@@ -108,6 +108,87 @@ fn assert_archived_program(archive: &str, program: &str) {
 }
 
 #[test]
+fn nested_parser_with_opaque_result_generates_and_replays_string_tests() {
+    let fixture = Fixture::new(
+        r#"
+mod parser;
+mod inaccessible {
+    mod private {
+        pub fn parse(_: &str) -> Result<(), ()> { Ok(()) }
+    }
+}
+"#,
+    );
+    let source = r#"
+pub enum ParseError { Invalid }
+pub fn parse(input: &str) -> Result<usize, ParseError> {
+    if input == "\"quoted\"" {
+        Ok(std::hint::black_box(1))
+    } else if input == "é" {
+        Ok(std::hint::black_box(2))
+    } else {
+        Err(std::hint::black_box(ParseError::Invalid))
+    }
+}
+"#;
+    let input = fixture.0.join("input/src/parser.rs");
+    fs::write(&input, source).unwrap();
+    let mut config = fixture.config("parser");
+    config.samples = 32;
+    let output = config.output.clone();
+    let summary =
+        rusty_unit_engine::search_with_algorithm(config, rusty_unit_engine::Algorithm::DynaMosa)
+            .unwrap();
+    assert_eq!(summary.schema_version, 8);
+    assert_eq!(summary.passed, 32);
+    assert_eq!(summary.failed, 0);
+    assert!(summary.candidates.iter().all(|candidate| {
+        candidate.function == "parser::parse"
+            && candidate.arguments.is_empty()
+            && candidate.string_argument.is_some()
+            && candidate.parent_id.is_none()
+    }));
+    let cases: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("test-cases.json")).unwrap()).unwrap();
+    assert_eq!(cases["schema_version"], 8);
+    for (saved, candidate) in cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&summary.candidates)
+    {
+        let program: rusty_unit_core::test_case::TestCase =
+            serde_json::from_value(saved["program"].clone()).unwrap();
+        let rusty_unit_core::test_case::Statement::StringLiteral { value, .. } =
+            &program.statements[0]
+        else {
+            panic!("expected a string literal");
+        };
+        assert_eq!(Some(value.as_str()), candidate.string_argument.as_deref());
+    }
+
+    let analysis: Analysis =
+        serde_json::from_slice(&fs::read(output.join("mir.json")).unwrap()).unwrap();
+    assert_eq!(
+        analysis.string_targets.into_iter().collect::<Vec<_>>(),
+        ["parser::parse"]
+    );
+    let archived = fs::read_to_string(output.join("generated-tests/src/parser.rs")).unwrap();
+    assert!(archived.contains(r#""\"quoted\"""#));
+    assert!(archived.contains("\"é\""));
+    assert!(archived.contains("let _ = crate::parser::parse(value_0);"));
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(summary.archive.len() >= 3);
+    for candidate in summary.archive {
+        assert!(replay.contains(&format!(
+            "parser::rusty_tests::case_{} ... ok",
+            candidate.id
+        )));
+    }
+    assert_eq!(fs::read_to_string(input).unwrap(), source);
+}
+
+#[test]
 fn registry_dependency_and_default_features_replay_with_the_same_lockfile() {
     let source = r#"
 #[cfg(not(feature = "enabled"))]
@@ -399,7 +480,7 @@ fn real_search_is_reproducible_preserves_sources_and_rejects_panicking_tests() {
 
 #[test]
 fn unsupported_signatures_are_explicit_and_never_execute() {
-    let fixture = Fixture::new("pub fn unsupported(x:&str)->bool { !x.is_empty() }");
+    let fixture = Fixture::new("pub fn unsupported(x:&mut str)->bool { !x.is_empty() }");
     let error = search(fixture.config("unsupported")).err().unwrap();
     assert!(error.contains("no supported"), "{error}");
     assert!(!fixture.0.join("unsupported/execution.stdout").exists());

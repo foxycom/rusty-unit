@@ -235,6 +235,12 @@ feeding boolean switches; unresolved constants, other integer types, and integer
 `match` arms are not exported. A function without matching operands has no entry.
 Without that flag the driver still writes schema 1.
 
+The additive `string_targets` list names public free functions with exactly
+one shared `&str` argument whose definition path is accessible from the crate
+root. These functions have ordinary MIR entries and instrumentation even
+when their discarded return type cannot be represented in the legacy HIR
+schema. The HIR wire format is unchanged.
+
 Control dependence is computed separately over entry-reachable **normal** edges,
 excluding cleanup and imaginary flow. Multiple terminal blocks share a virtual
 exit. Post-dominance is termination-insensitive (finite paths to that exit), and

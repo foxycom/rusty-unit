@@ -132,6 +132,35 @@ pub(crate) fn function(tcx: TyCtxt<'_>, item: &Item<'_>) -> Result<Function, Str
     })
 }
 
+/// Native parser discovery does not need to represent a discarded return type
+/// in the legacy HIR wire format.
+pub(crate) fn string_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, String)> {
+    let (def_id, sig) = checked_function(tcx, item).ok()?;
+    let [argument] = sig.inputs() else {
+        return None;
+    };
+    if !matches!(argument.kind(), TyKind::Ref(_, inner, mutability)
+        if matches!(inner.kind(), TyKind::Str) && !mutability.is_mut())
+        || !tcx.visibility(def_id).is_public()
+    {
+        return None;
+    }
+
+    // The test uses the definition's crate-relative path, not a guessed reexport.
+    let root = LOCAL_CRATE.as_def_id();
+    let mut parent = tcx.opt_parent(def_id);
+    while let Some(module) = parent {
+        if module == root {
+            break;
+        }
+        if !tcx.visibility(module).is_accessible_from(root, tcx) {
+            return None;
+        }
+        parent = tcx.opt_parent(module);
+    }
+    Some((tcx.def_path_str(def_id), source_path(tcx, item.span).ok()?))
+}
+
 pub(crate) fn checked_function<'tcx>(
     tcx: TyCtxt<'tcx>,
     item: &Item<'_>,
