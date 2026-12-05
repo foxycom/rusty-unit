@@ -36,8 +36,11 @@ A borrow identifies its source, either an owned struct or a live reference for
 a reborrow. The validator conservatively keeps loans live until the declaring
 scope ends, checks for conflicting aliases and moves, and prevents bindings
 from escaping their scope. It does not implement Rust's more permissive
-last-use analysis. IR v1–v3 programs still validate and render as before.
-Reference returns, reference fields and generics are not represented. Unknown
-free-function return types can only be discarded, never bound as a scalar.
+last-use analysis. IR v5 adds free-function calls with an explicit scalar type
+argument. The validator uses the compiler catalog's concrete signature and
+rejects unapproved arguments before rendering Rust. IR v1–v4 programs still
+validate and render as before. Reference returns, reference fields and generic
+structs are not represented. Unknown free-function return types can only be
+discarded, never bound as a scalar.
 
 This does not change the existing HIR/MIR contracts or experiment storage.

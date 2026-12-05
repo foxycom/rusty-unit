@@ -52,7 +52,12 @@ fn instrument<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> &'tcx mir::Body<'tcx>
     }
     let name = match tcx.hir_node_by_def_id(def) {
         Node::Item(item) if matches!(item.kind, ItemKind::Fn { .. }) => {
-            if crate::hir::function(tcx, item).is_err() {
+            let eligible = if tcx.generics_of(def).count() == 0 {
+                crate::hir::function(tcx, item).is_ok()
+            } else {
+                crate::generic::target(tcx, item, false).is_ok()
+            };
+            if !eligible {
                 return original;
             }
             name

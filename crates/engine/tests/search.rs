@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "search/borrows.rs"]
 mod borrows;
+#[path = "search/generics.rs"]
+mod generics;
 
 struct Fixture(PathBuf);
 impl Fixture {

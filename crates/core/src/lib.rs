@@ -3,6 +3,7 @@
 pub mod associated;
 pub mod distance;
 pub mod feedback;
+pub mod generic;
 pub mod graph;
 pub mod mir_model;
 pub mod model;

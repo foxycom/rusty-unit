@@ -157,11 +157,32 @@ without reference parameters retain schema 1. Unsupported methods, including
 trait impls, other receiver types, static lifetimes and reference returns, are
 skipped with a diagnostic. The driver checks lifetimes before erasing regions.
 
+### Concrete generic calls
+
+Set `RU_GENERIC_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the
+target crate. The catalog is separate from the unchanged legacy HIR outputs.
+Schema 1 lists targets by crate-root path with source file, concrete type
+argument, and instantiated signature.
+
+The driver considers public, safe, synchronous Rust-ABI free functions with
+one explicit type parameter and simple trait bounds on that parameter.
+Inputs and outputs use scalars or the type parameter, with unit also allowed
+as output. It tests `i32` then `bool` against rustc's trait solver, without
+assuming the function's generic bounds are already true. Unproven candidates
+are reported and not exported. The driver selects at most one type per body.
+Lifetime or const parameters, projections in signatures, and generic
+structs or impls are outside this subset.
+
+The MIR export and runtime instrumentation identify the generic **definition**,
+not independent monomorphizations. The catalog records the selected type
+separately so the engine can emit an explicitly instantiated call.
+
 ## Read-only MIR and control dependence
 
 Set `RU_MIR_OUTPUT` to an absolute JSON path and `RU_CRATE_NAME` to the target crate.
-It can be combined with the HIR outputs and the inherent-call catalog. The
-exporter reads `optimized_mir` for supported free functions and inherent methods
+It can be combined with the HIR outputs and the callable catalogs. The exporter
+reads `optimized_mir` for supported free functions and inherent methods,
+including the definition of an eligible generic free function,
 without overriding any compiler query. Methods add function entries to the
 existing MIR schema; they use the same crate-relative paths as the catalog.
 

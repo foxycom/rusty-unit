@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "smoke/associated.rs"]
 mod associated;
+#[path = "smoke/generic.rs"]
+mod generic;
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_rusty-unit-driver");
 const RUSTC: &str = env!("RUSTY_UNIT_RUSTC");
@@ -66,6 +68,7 @@ impl ScratchCrate {
             .env_remove("RU_HIR_OUTPUT")
             .env_remove("RU_HIR_REPORT")
             .env_remove("RU_ASSOCIATED_OUTPUT")
+            .env_remove("RU_GENERIC_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")
@@ -100,6 +103,7 @@ fn driver() -> Command {
         .env_remove("RU_HIR_OUTPUT")
         .env_remove("RU_HIR_REPORT")
         .env_remove("RU_ASSOCIATED_OUTPUT")
+        .env_remove("RU_GENERIC_OUTPUT")
         .env_remove("RU_MIR_OUTPUT")
         .env_remove("RU_INSTRUMENT")
         .env_remove("RU_CRATE_NAME")

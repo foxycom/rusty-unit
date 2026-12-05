@@ -9,6 +9,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
+use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::test_case::{
     Field, Output, Signature, Signatures, StructDefinition, Structs, TestCase, ValueType,
 };
@@ -35,6 +36,8 @@ pub struct Candidate {
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_argument: Option<ScalarArgument>,
 }
 
 impl Candidate {
@@ -225,6 +228,7 @@ pub fn search(config: Config) -> Result<Summary> {
     }
     let hir_path = output.join("hir.json");
     let methods_path = output.join("associated.json");
+    let generic_path = output.join("generic.json");
     let mir_path = output.join("mir.json");
     runner.run(
         "analysis",
@@ -233,6 +237,7 @@ pub fn search(config: Config) -> Result<Summary> {
             ("RU_CRATE_NAME", crate_name.clone()),
             ("RU_HIR_OUTPUT", hir_path.display().to_string()),
             ("RU_ASSOCIATED_OUTPUT", methods_path.display().to_string()),
+            ("RU_GENERIC_OUTPUT", generic_path.display().to_string()),
             ("RU_MIR_OUTPUT", mir_path.display().to_string()),
         ],
     )?;
@@ -357,6 +362,43 @@ pub fn search(config: Config) -> Result<Summary> {
         };
         signatures.insert(name.into(), Signature { parameters, output });
     }
+    let mut generics = GenericSignatures::new();
+    let mut generic_trace_ids = BTreeSet::new();
+    if generic_path
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        let catalog: generic::Catalog = read_json(&generic_path)?;
+        if catalog.schema_version != generic::SCHEMA_VERSION || catalog.name != crate_name {
+            return Err("incompatible generic-call catalog".into());
+        }
+        for target in catalog.targets {
+            let name = target.path;
+            let source = Path::new(&target.src_file_path).canonicalize().ok();
+            let body = bodies.get(name.as_str()).filter(|body| {
+                body.control_dependence.status == "complete"
+                    && body.src_file_path == target.src_file_path
+            });
+            let Some(body) =
+                body.filter(|_| identifier(&name) && source.as_ref() == Some(&library_source))
+            else {
+                skipped.push(format!(
+                    "generic function {name}: unsupported source or MIR"
+                ));
+                continue;
+            };
+            if signatures.contains_key(&name) || !generic_trace_ids.insert(body.trace_id) {
+                return Err("duplicate path or trace ID in generic-call catalog".into());
+            }
+            functions.push(Callable {
+                name: name.clone(),
+                source: library_source.clone(),
+                layout: target.instantiation.signature.parameters.clone(),
+                method_chain: Vec::new(),
+            });
+            generics.insert(name, target.instantiation);
+        }
+    }
     let mut methods = MethodSignatures::new();
     if methods_path
         .try_exists()
@@ -407,7 +449,10 @@ pub fn search(config: Config) -> Result<Summary> {
         });
     }
     if functions.is_empty() {
-        return Err("no supported free functions or inherent method sequences".into());
+        return Err(
+            "no supported free functions, generic instantiations or inherent method sequences"
+                .into(),
+        );
     }
     functions.sort_by(|a, b| a.name.cmp(&b.name));
     let mut originals = BTreeMap::new();
@@ -446,6 +491,7 @@ pub fn search(config: Config) -> Result<Summary> {
                 id: index as u64 + 1,
                 function: f.name.clone(),
                 call_sequence: f.method_chain.clone(),
+                type_argument: generics.get(&f.name).map(|target| target.type_argument),
                 arguments: f
                     .layout
                     .iter()
@@ -471,7 +517,9 @@ pub fn search(config: Config) -> Result<Summary> {
     let mut programs = Vec::with_capacity(candidates.len());
     let mut rendered = BTreeMap::new();
     for case in &candidates {
-        let program = if case.call_sequence.is_empty() {
+        let program = if case.type_argument.is_some() {
+            TestCase::from_generic_inputs(&case.function, &case.arguments, &generics)?
+        } else if case.call_sequence.is_empty() {
             TestCase::from_inputs(&case.function, &case.arguments, &signatures, &structs)?
         } else {
             methods::program(&case.call_sequence, &case.arguments, &methods)?
@@ -479,7 +527,7 @@ pub fn search(config: Config) -> Result<Summary> {
         schema_version = schema_version.max(program.schema_version);
         rendered.insert(
             case.id,
-            program.render_with_methods(&signatures, &structs, &methods)?,
+            program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
         programs.push(json!({"id": case.id, "program": program}));
     }
@@ -493,6 +541,9 @@ pub fn search(config: Config) -> Result<Summary> {
             .filter(|(_, method)| schema_version >= 4 || !method.has_reference_parameters())
             .collect();
         ir["methods"] = json!(compatible);
+    }
+    if schema_version >= 5 {
+        ir["generics"] = json!(generics);
     }
     fs::write(
         output.join("test-cases.json"),
@@ -593,11 +644,20 @@ pub fn search(config: Config) -> Result<Summary> {
                 ));
             }
         }
+        let direct_generic_trace = candidate
+            .type_argument
+            .map(|_| bodies[candidate.function.as_str()].trace_id);
         let visited: BTreeSet<_> = test
             .visited
             .iter()
             .flat_map(|(id, blocks)| blocks.iter().map(move |block| (*id, *block)))
-            .filter(|goal| objectives.contains(goal))
+            .filter(|goal| {
+                // Generic traces name the body, not the monomorphization. An
+                // unrelated test may enter that body with another type.
+                objectives.contains(goal)
+                    && (!generic_trace_ids.contains(&goal.0)
+                        || direct_generic_trace == Some(goal.0))
+            })
             .collect();
         if visited.iter().any(|goal| !covered.contains(goal)) {
             covered.extend(visited);
@@ -794,6 +854,7 @@ impl Runner {
             .env_remove("RU_HIR_OUTPUT")
             .env_remove("RU_HIR_REPORT")
             .env_remove("RU_ASSOCIATED_OUTPUT")
+            .env_remove("RU_GENERIC_OUTPUT")
             .env_remove("RU_MIR_OUTPUT")
             .env_remove("RU_INSTRUMENT")
             .env_remove("RU_CRATE_NAME")

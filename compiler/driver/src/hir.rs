@@ -13,6 +13,7 @@ pub struct Options {
     pub output: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub methods: Option<PathBuf>,
+    pub generics: Option<PathBuf>,
     pub crate_name: String,
 }
 
@@ -21,7 +22,8 @@ impl Options {
         let output = crate::output::optional_path("RU_HIR_OUTPUT")?;
         let report = crate::output::optional_path("RU_HIR_REPORT")?;
         let methods = crate::output::optional_path("RU_ASSOCIATED_OUTPUT")?;
-        if output.is_none() && report.is_none() && methods.is_none() {
+        let generics = crate::output::optional_path("RU_GENERIC_OUTPUT")?;
+        if output.is_none() && report.is_none() && methods.is_none() && generics.is_none() {
             return Ok(None);
         }
         let crate_name = crate::output::crate_name()?;
@@ -29,6 +31,7 @@ impl Options {
             output,
             report,
             methods,
+            generics,
             crate_name,
         }))
     }
@@ -36,6 +39,9 @@ impl Options {
     pub fn write(&self, tcx: TyCtxt<'_>) -> Result<(), String> {
         if let Some(path) = &self.methods {
             crate::associated::write(tcx, path)?;
+        }
+        if let Some(path) = &self.generics {
+            crate::generic::write(tcx, path)?;
         }
         if self.output.is_none() && self.report.is_none() {
             return Ok(());

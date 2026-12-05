@@ -44,7 +44,10 @@ impl Options {
                 let global_id = method.path.replace("::", "__");
                 (id, method.path, global_id, method.src_file_path)
             });
-        for (def_id, name, global_id, src_file_path) in free.chain(associated) {
+        let generic = crate::generic::collect(tcx, false)
+            .into_iter()
+            .map(|(id, target)| (id, target.path.clone(), target.path, target.src_file_path));
+        for (def_id, name, global_id, src_file_path) in free.chain(associated).chain(generic) {
             let body = tcx.optimized_mir(def_id);
             let mut edges = Vec::new();
             let mut blocks = Vec::new();

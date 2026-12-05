@@ -1,0 +1,184 @@
+use std::path::Path;
+
+use rustc_hir::{Item, ItemKind};
+use rustc_infer::infer::TyCtxtInferExt;
+use rustc_middle::ty::{self, Ty, TyCtxt, TyKind};
+use rustc_span::def_id::{CRATE_DEF_ID, LOCAL_CRATE, LocalDefId};
+use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
+
+use rusty_unit_core::generic::{Catalog, Instantiation, SCHEMA_VERSION, ScalarArgument, Target};
+use rusty_unit_core::test_case::{Output, Signature, ValueType, valid_path};
+
+pub fn write(tcx: TyCtxt<'_>, output: &Path) -> Result<(), String> {
+    let catalog = Catalog {
+        schema_version: SCHEMA_VERSION,
+        name: tcx.crate_name(LOCAL_CRATE).to_string(),
+        targets: collect(tcx, true)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect(),
+    };
+    crate::output::write(
+        output,
+        serde_json::to_vec_pretty(&catalog).map_err(|error| error.to_string())?,
+    )
+}
+
+pub fn collect(tcx: TyCtxt<'_>, diagnostics: bool) -> Vec<(LocalDefId, Target)> {
+    let mut targets: Vec<_> = tcx
+        .hir_crate_items(())
+        .free_items()
+        .filter_map(|id| {
+            let item = tcx.hir_item(id);
+            let id = item.owner_id.def_id;
+            if !matches!(item.kind, ItemKind::Fn { .. }) || tcx.generics_of(id).count() == 0 {
+                return None;
+            }
+            match target(tcx, item, diagnostics) {
+                Ok(target) => Some((id, target)),
+                Err(reason) => {
+                    if diagnostics {
+                        eprintln!(
+                            "rusty-unit-driver: generic: skipping {}: {reason}",
+                            tcx.def_path_str(id)
+                        );
+                    }
+                    None
+                }
+            }
+        })
+        .collect();
+    targets.sort_by(|(_, left), (_, right)| left.path.cmp(&right.path));
+    targets
+}
+
+pub fn target(tcx: TyCtxt<'_>, item: &Item<'_>, diagnostics: bool) -> Result<Target, String> {
+    let ItemKind::Fn { sig, .. } = item.kind else {
+        return Err("not a free function".into());
+    };
+    let id = item.owner_id.def_id.to_def_id();
+    if tcx.parent(id) != CRATE_DEF_ID.to_def_id()
+        || !tcx.visibility(id).is_public()
+        || item.span.from_expansion()
+        || sig.header.is_unsafe()
+        || sig.header.is_async()
+    {
+        return Err("only public, safe, synchronous crate-root functions are supported".into());
+    }
+    let generics = tcx.generics_of(id);
+    if generics.parent_count != 0
+        || !matches!(generics.own_params.as_slice(), [param] if matches!(param.kind, ty::GenericParamDefKind::Type { synthetic: false, .. }))
+        || generics.has_late_bound_regions.is_some()
+    {
+        return Err(
+            "exactly one explicit type parameter and no lifetime or const parameters are supported"
+                .into(),
+        );
+    }
+    let path = tcx.def_path_str(id);
+    if !valid_path(&path) || path.contains("::") {
+        return Err("unsupported function path".into());
+    }
+    let clauses = tcx.clauses_of(id);
+    if clauses.parent.is_some() || clauses.clauses.iter().any(|(clause, _)| {
+        let kind = clause.kind();
+        !kind.bound_vars().is_empty() || !matches!(kind.skip_binder(), ty::ClauseKind::Trait(predicate)
+            if predicate.trait_ref.args.len() == 1 && matches!(predicate.self_ty().kind(), TyKind::Param(_)))
+    }) {
+        return Err("only simple trait bounds on the type parameter are supported".into());
+    }
+    let original = tcx.fn_sig(id);
+    let identity = original.instantiate_identity().skip_binder();
+    if identity.abi() != rustc_abi::ExternAbi::Rust || identity.c_variadic() {
+        return Err("non-Rust ABIs and variadic functions are not supported".into());
+    }
+    if !identity
+        .inputs()
+        .iter()
+        .any(|ty| matches!(ty.kind(), TyKind::Param(_)))
+    {
+        return Err("the type parameter must occur as an input".into());
+    }
+    let scalar_or_param = |ty| scalar(ty).is_ok() || matches!(ty.kind(), TyKind::Param(_));
+    if !identity.inputs().iter().copied().all(scalar_or_param)
+        || !(identity.output().is_unit() || scalar_or_param(identity.output()))
+    {
+        return Err("only scalar or type-parameter signature types are supported".into());
+    }
+    let src_file_path = crate::hir::source_path(tcx, item.span)?;
+    let mut chosen = None;
+    for (type_argument, concrete) in [
+        (ScalarArgument::I32, tcx.types.i32),
+        (ScalarArgument::Bool, tcx.types.bool),
+    ] {
+        let args = tcx.mk_args(&[concrete.into()]);
+        let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
+        let ocx = ObligationCtxt::new(&infcx);
+        let param_env = ty::ParamEnv::empty();
+        let cause = ObligationCause::dummy();
+        for (clause, _) in clauses.instantiate_own(tcx, args) {
+            let clause = ocx.normalize(&cause, param_env, clause);
+            ocx.register_obligation(Obligation::new(tcx, cause.clone(), param_env, clause));
+        }
+        let result = if ocx.evaluate_obligations_error_on_ambiguity().no_errors() {
+            let sig = tcx
+                .normalize_erasing_regions(
+                    ty::TypingEnv::fully_monomorphized(),
+                    original.instantiate(tcx, args),
+                )
+                .skip_binder();
+            scalar_signature(sig.inputs(), sig.output())
+        } else {
+            Err("trait obligations not proven")
+        };
+        match result {
+            Ok(signature) if chosen.is_none() => {
+                chosen = Some(Instantiation {
+                    type_argument,
+                    signature,
+                });
+                if !diagnostics {
+                    break;
+                }
+            }
+            Ok(_) => eprintln!(
+                "rusty-unit-driver: generic: skipping {path}::<{}>: only one instantiation per MIR body is selected",
+                type_argument.rust_name(),
+            ),
+            Err(reason) if diagnostics => eprintln!(
+                "rusty-unit-driver: generic: skipping {path}::<{}>: {reason}",
+                type_argument.rust_name(),
+            ),
+            Err(_) => {}
+        }
+    }
+    let instantiation = chosen.ok_or("no admissible scalar instantiation")?;
+    Ok(Target {
+        path,
+        src_file_path,
+        instantiation,
+    })
+}
+
+fn scalar_signature(inputs: &[Ty<'_>], output: Ty<'_>) -> Result<Signature, &'static str> {
+    Ok(Signature {
+        parameters: inputs
+            .iter()
+            .copied()
+            .map(scalar)
+            .collect::<Result<_, _>>()?,
+        output: if output.is_unit() {
+            Output::Unit
+        } else {
+            Output::Value(scalar(output)?)
+        },
+    })
+}
+
+fn scalar(ty: Ty<'_>) -> Result<ValueType, &'static str> {
+    match ty.kind() {
+        TyKind::Int(ty::IntTy::I32) => Ok(ValueType::I32),
+        TyKind::Bool => Ok(ValueType::Bool),
+        _ => Err("unsupported concrete signature type"),
+    }
+}

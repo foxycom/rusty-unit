@@ -32,8 +32,9 @@ library source file. Each is freshly constructed and passed once by value.
 Nested functions, other parameter types and statically detected nonterminating regions are skipped.
 The HIR/MIR artifacts and skipped candidate functions are retained for inspection.
 The engine also generates one bounded inherent-method sequence per eligible
-struct, with scoped borrows if a supported method takes references. Escaping
-references, nested structs, arbitrary ownership-aware sequences, mutation and
+struct, with scoped borrows if a supported method takes references. For simple
+generic free functions it samples the driver-selected concrete scalar signature.
+Escaping references, nested structs, arbitrary ownership-aware sequences, mutation and
 DynaMOSA remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
@@ -51,6 +52,8 @@ crate code and is not a security sandbox. Windows execution is not supported yet
 - `hir.json`, `mir.json`: fresh analysis of the unmodified copy.
 - `associated.json`: separate versioned catalog of supported inherent calls.
   An older driver that does not write this file can still run the free-function baseline.
+- `generic.json`: separate versioned catalog of compiler-approved generic
+  instantiations. Missing output from an older driver is treated as no generic targets.
 - `traces.txt`: actual execution feedback for generated test IDs.
 - `summary.json`: seed, exact candidates, greedy coverage archive, pass/panic counts,
   covered/total normal-flow blocks and skipped functions. No fabricated coverage.
@@ -60,7 +63,8 @@ crate code and is not a security sandbox. Windows execution is not supported yet
   not accepted as test statements. The container records the struct catalog;
   individual scalar programs remain IR v1, struct programs use IR v2, and
   associated programs use IR v3 with a separate method signature catalog;
-  programs that use borrow bindings and scopes use IR v4.
+  programs that use borrow bindings and scopes use IR v4; explicit generic calls
+  use IR v5 and the typed generic catalog.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -106,8 +110,8 @@ Runs that generate an associated sequence use schema 3 for both `summary.json`
 and `test-cases.json` when no candidate uses a borrow binding. Associated
 candidates record `call_sequence` in call order; their scalar seed slots also
 follow call order. The IR container records
-the typed `methods` catalog. Runs without method candidates retain the schema 2
-output. The same validated program is rendered for the instrumented run and
+the typed `methods` catalog. Runs without method or generic candidates retain
+the schema 2 output. The same validated program is rendered for the instrumented run and
 the uninstrumented archive. Fixture assertions verify the method example's
 state change; the generator does not invent assertions.
 
@@ -125,3 +129,16 @@ reference returns are not generated.
 Runs that generate a scoped loan use schema 4 for the summary and IR container.
 Only scalar inputs are sampled; borrow bindings are derived from already
 constructed values and saved in the typed program.
+
+## Generic free-function milestone
+
+`make generic-example` generates `measure::<i32>`; the fixture's `Measure`
+trait is not implemented for `bool`. The chosen type is stored with the
+candidate and in the validated IR. Runs that generate generic calls use schema
+5 for the summary and IR container. The archive reruns the same explicitly
+instantiated calls without the monitor.
+
+Coverage objectives refer to the generic definition's MIR. The engine credits
+its blocks only to tests that directly select that generic target, not to
+other generated tests that happen to enter the body indirectly. The raw trace
+does not identify monomorphizations, including any calls within that target.

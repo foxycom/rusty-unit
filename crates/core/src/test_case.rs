@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::associated::{MethodSignatures, ReceiverMode};
+use crate::generic::{GenericSignatures, ScalarArgument};
 
 mod ownership;
 use ownership::{Access, Ownership};
@@ -96,6 +97,12 @@ pub enum Statement {
         arguments: Vec<ValueId>,
         result: Option<ValueId>,
     },
+    GenericCall {
+        function: String,
+        type_argument: ScalarArgument,
+        arguments: Vec<ValueId>,
+        result: Option<ValueId>,
+    },
     BeginScope,
     EndScope,
     Borrow {
@@ -119,14 +126,69 @@ impl TestCase {
         signatures: &Signatures,
         structs: &Structs,
     ) -> Result<Self, String> {
+        let signature = signatures.get(function).ok_or("unknown function")?;
+        let (mut statements, arguments) =
+            Self::lower_inputs(&signature.parameters, inputs, structs)?;
+        statements.push(Statement::Call {
+            function: function.into(),
+            arguments,
+            result: None,
+        });
+        let program = Self {
+            schema_version: if signature
+                .parameters
+                .iter()
+                .any(|ty| matches!(ty, ValueType::Struct(_)))
+            {
+                2
+            } else {
+                1
+            },
+            statements,
+        };
+        program.validate_with_structs(signatures, structs)?;
+        Ok(program)
+    }
+
+    pub fn from_generic_inputs(
+        function: &str,
+        inputs: &[i32],
+        generics: &GenericSignatures,
+    ) -> Result<Self, String> {
+        let target = generics.get(function).ok_or("unknown generic function")?;
+        let structs = Structs::new();
+        let (mut statements, arguments) =
+            Self::lower_inputs(&target.signature.parameters, inputs, &structs)?;
+        statements.push(Statement::GenericCall {
+            function: function.into(),
+            type_argument: target.type_argument,
+            arguments,
+            result: None,
+        });
+        let program = Self {
+            schema_version: 5,
+            statements,
+        };
+        program.validate_with_catalogs(
+            &Signatures::new(),
+            &structs,
+            &MethodSignatures::new(),
+            generics,
+        )?;
+        Ok(program)
+    }
+
+    fn lower_inputs(
+        parameters: &[ValueType],
+        inputs: &[i32],
+        structs: &Structs,
+    ) -> Result<(Vec<Statement>, Vec<ValueId>), String> {
         if inputs.len() > 10000 {
             return Err("test case has too many inputs".into());
         }
-        let signature = signatures.get(function).ok_or("unknown function")?;
         let mut statements = Vec::new();
         let mut arguments = Vec::new();
         let mut position = 0;
-        let mut has_struct = false;
         fn emit(
             ty: &ValueType,
             inputs: &[i32],
@@ -151,9 +213,8 @@ impl TestCase {
             statements.push(Statement::Literal { result: id, value });
             Ok(id)
         }
-        for parameter in &signature.parameters {
+        for parameter in parameters {
             if let ValueType::Struct(name) = parameter {
-                has_struct = true;
                 let definition = structs.get(name).ok_or("unknown struct")?;
                 let mut fields = Vec::new();
                 for field in &definition.fields {
@@ -176,17 +237,7 @@ impl TestCase {
         if position != inputs.len() {
             return Err("too many scalar input slots".into());
         }
-        statements.push(Statement::Call {
-            function: function.into(),
-            arguments,
-            result: None,
-        });
-        let program = Self {
-            schema_version: if has_struct { 2 } else { 1 },
-            statements,
-        };
-        program.validate_with_structs(signatures, structs)?;
-        Ok(program)
+        Ok((statements, arguments))
     }
 
     pub fn i32_call(function: &str, arguments: &[i32]) -> Result<Self, String> {
@@ -232,7 +283,17 @@ impl TestCase {
         structs: &Structs,
         methods: &MethodSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=4) {
+        self.validate_with_catalogs(signatures, structs, methods, &GenericSignatures::new())
+    }
+
+    pub fn validate_with_catalogs(
+        &self,
+        signatures: &Signatures,
+        structs: &Structs,
+        methods: &MethodSignatures,
+        generics: &GenericSignatures,
+    ) -> Result<(), String> {
+        if !matches!(self.schema_version, 1..=5) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -291,6 +352,43 @@ impl TestCase {
                     self.check_arguments(&mut ownership, signature, arguments, structs, index)?;
                     self.call_result(signature, *result, structs, index)?
                 }
+                Statement::GenericCall {
+                    function,
+                    type_argument,
+                    arguments,
+                    result,
+                } => {
+                    if self.schema_version < 5 || !valid_path(function) || function.contains("::") {
+                        return Err(format!(
+                            "statement {index}: generic calls require IR v5 and a valid crate-root path"
+                        ));
+                    }
+                    let target = generics.get(function).ok_or_else(|| {
+                        format!("statement {index}: unknown generic function {function}")
+                    })?;
+                    if target.type_argument != *type_argument {
+                        return Err(format!(
+                            "statement {index}: type argument is not approved by the compiler catalog"
+                        ));
+                    }
+                    let scalars = |ty: &ValueType| matches!(ty, ValueType::I32 | ValueType::Bool);
+                    if !target.signature.parameters.iter().all(scalars)
+                        || !matches!(
+                            &target.signature.output,
+                            Output::Unit | Output::Value(ValueType::I32 | ValueType::Bool)
+                        )
+                    {
+                        return Err(format!("statement {index}: unsupported generic signature"));
+                    }
+                    self.check_arguments(
+                        &mut ownership,
+                        &target.signature,
+                        arguments,
+                        structs,
+                        index,
+                    )?;
+                    self.call_result(&target.signature, *result, structs, index)?
+                }
                 Statement::AssociatedCall {
                     function,
                     receiver,
@@ -344,7 +442,7 @@ impl TestCase {
                     self.call_result(&method.signature, *result, structs, index)?
                 }
                 Statement::BeginScope | Statement::EndScope | Statement::Borrow { .. } => {
-                    if self.schema_version != 4 {
+                    if self.schema_version < 4 {
                         return Err(format!(
                             "statement {index}: borrows and scopes require IR v4"
                         ));
@@ -385,7 +483,7 @@ impl TestCase {
         let mut exclusive = BTreeSet::new();
         for (&argument, expected) in arguments.iter().zip(&signature.parameters) {
             if let ValueType::Reference { mutable, .. } = expected {
-                if self.schema_version != 4 {
+                if self.schema_version < 4 {
                     return Err(format!(
                         "statement {index}: reference arguments require IR v4"
                     ));
@@ -453,7 +551,17 @@ impl TestCase {
         structs: &Structs,
         methods: &MethodSignatures,
     ) -> Result<String, String> {
-        self.validate_with_methods(signatures, structs, methods)?;
+        self.render_with_catalogs(signatures, structs, methods, &GenericSignatures::new())
+    }
+
+    pub fn render_with_catalogs(
+        &self,
+        signatures: &Signatures,
+        structs: &Structs,
+        methods: &MethodSignatures,
+        generics: &GenericSignatures,
+    ) -> Result<String, String> {
+        self.validate_with_catalogs(signatures, structs, methods, generics)?;
         let references: BTreeSet<_> = self
             .statements
             .iter()
@@ -504,24 +612,36 @@ impl TestCase {
                     arguments,
                     result,
                     ..
+                }
+                | Statement::GenericCall {
+                    function,
+                    arguments,
+                    result,
+                    ..
                 } => {
                     let destination = result.map(binding).unwrap_or_else(|| "_".into());
                     let mut args = Vec::new();
-                    let signature = if let Statement::AssociatedCall { receiver, .. } = statement {
-                        let method = &methods[function];
-                        if let Some(id) = receiver {
-                            let prefix = match method.receiver {
-                                ReceiverMode::Owned => "",
-                                ReceiverMode::Shared => "&",
-                                ReceiverMode::Mutable => "&mut ",
-                                ReceiverMode::Static => unreachable!("validated receiver"),
-                            };
-                            args.push(format!("{prefix}value_{}", id.0));
-                        }
-                        &method.signature
-                    } else {
-                        &signatures[function]
-                    };
+                    let (signature, type_argument) =
+                        if let Statement::AssociatedCall { receiver, .. } = statement {
+                            let method = &methods[function];
+                            if let Some(id) = receiver {
+                                let prefix = match method.receiver {
+                                    ReceiverMode::Owned => "",
+                                    ReceiverMode::Shared => "&",
+                                    ReceiverMode::Mutable => "&mut ",
+                                    ReceiverMode::Static => unreachable!("validated receiver"),
+                                };
+                                args.push(format!("{prefix}value_{}", id.0));
+                            }
+                            (&method.signature, None)
+                        } else if let Statement::GenericCall {
+                            type_argument: ty, ..
+                        } = statement
+                        {
+                            (&generics[function].signature, Some(*ty))
+                        } else {
+                            (&signatures[function], None)
+                        };
                     args.extend(arguments.iter().zip(&signature.parameters).map(|(id, ty)| {
                         let prefix = if matches!(ty, ValueType::Reference { mutable: true, .. }) {
                             "&mut *"
@@ -531,8 +651,11 @@ impl TestCase {
                         format!("{prefix}value_{}", id.0)
                     }));
                     let arguments = args.join(", ");
+                    let type_argument = type_argument
+                        .map(|ty| format!("::<{}>", ty.rust_name()))
+                        .unwrap_or_default();
                     text.push_str(&format!(
-                        "let {destination} = crate::{function}({arguments});\n"
+                        "let {destination} = crate::{function}{type_argument}({arguments});\n"
                     ));
                 }
                 Statement::Construct {

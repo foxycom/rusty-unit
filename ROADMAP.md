@@ -49,21 +49,22 @@ complete replacement for the old generator's typed test-case model.
 - [x] Named struct construction and one-time by-value use in the typed IR and engine (public root structs, i32/bool fields).
 - [x] Associated functions and methods with explicit receiver metadata for the supported subset.
 - [x] Shared/mutable references, moves, lexical scopes and reborrows in bounded inherent method sequences.
-- [ ] Generic instantiation and trait-bound handling.
+- [x] One compiler-checked scalar instantiation per supported generic free function.
+- [ ] Generic structs/impls and richer trait-bound handling.
 - [ ] Port mutation, crossover, seeding and DynaMOSA against reference fixtures.
 
 ## Next milestones and acceptance criteria
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: shared/mutable reference arguments and scoped
-reborrows in bounded inherent method sequences (3a–3c). Resume with milestone 4:
-one concrete instantiation of a generic free function. The primitive demo still
+Last completed milestone: a compiler-checked scalar instantiation of a generic
+free function (4a). Resume with 4b: bounded construction of a generic named
+struct. The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
-test count for future milestones. The method and borrow demos are available via
-`make method-example` and `make borrow-example`.
+test count for future milestones. The method, borrow and generic demos are
+available via `make method-example`, `make borrow-example` and `make generic-example`.
 
 For every implementation slice:
 
@@ -178,11 +179,19 @@ not textual substitutions. Start with one generic free function, then generic
 structs/impls. Include both satisfied and unsatisfied-bound fixtures and report
 unsupported constraints. Do not silently erase type parameters or lifetimes.
 
-First establish a finite catalog of supported concrete types/constructors. Then
-instantiate a generic free function with one type parameter, check its obligations,
-and only afterward add generic structs, impls and associated types. Bound the
-instantiation/search depth to avoid recursive constructor/type expansion.
-Record chosen concrete types in saved test programs so runs can be reproduced.
+- **4a — Implemented: generic free functions with one scalar instantiation.**
+  Try i32 then bool, prove each candidate's simple trait bounds with rustc,
+  and select at most one type per definition. IR v5 records the chosen type
+  and signature. `make generic-example` generates, measures and archives
+  `measure::<i32>`; a driver fixture and rustc reject `measure::<bool>`.
+  The coverage identity is the definition, not an individual monomorphization.
+- **4b — Next: bounded generic named structs.** Extend the finite catalog to
+  concrete struct types and their constructors. Verify field substitution and
+  one-time by-value use; do not infer Copy from scalar type arguments.
+- **4c — Generic impls and associated types.** Resolve obligations and
+  projections with compiler facts. Bound the instantiation and search depth
+  to avoid recursive constructor/type expansion, and keep recording the chosen
+  types in saved programs.
 
 ### 5. Search operators and DynaMOSA
 
@@ -233,14 +242,16 @@ references, not an alternate supported application.
   receiver checking, Rust rendering and invalid method calls.
 - `crates/core/tests/borrow_case.rs`: lexical loan tracking, reborrows and
   invalid ownership transitions.
+- `crates/core/tests/generic_case.rs`: type argument validation and concrete
+  generic call rendering.
 - `crates/engine/tests/search.rs`: real Cargo execution, original-source integrity,
   seeded reproducibility, failed-test exclusion, process-group timeout, IR output,
   archive verification and compiler rejection of non-Copy reuse.
 - `compiler/driver/tests/smoke.rs`: compiler argument/sysroot handling, original
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
-  The focused associated-call fixture and checks are in a separate smoke module.
+  Focused associated-call and generic fixtures are in separate smoke modules.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
-  Re-run the primitive, struct, method and borrow CLI examples when generation/execution
+  Re-run the primitive, struct, method, borrow and generic CLI examples when generation/execution
   changes. Never equate a pure serialization snapshot with a
   successful generated-code compilation and instrumented execution.
 

@@ -37,9 +37,10 @@ Additional targets: `make test-core`, `make analyze-example`, `make feedback-exa
 
 The engine supports dependency-free standalone libraries, crate-root free
 functions with i32 or supported public struct parameters, and bounded inherent
-method sequences on those structs. Try `make struct-example`,
-`make method-example`, and `make borrow-example` for scoped references. This is
-a bounded random-search baseline, not DynaMOSA.
+method sequences on those structs. It can also instantiate simple generic free
+functions with a compiler-checked scalar type. Try `make struct-example`,
+`make method-example`, `make borrow-example`, or `make generic-example`.
+This is a bounded random-search baseline, not DynaMOSA.
 Generated tests do not infer assertions. The engine saves the validated typed
 programs in `test-cases.json`. References are limited to scoped loans and
 reborrows of supported structs. Reference returns and arbitrary method chains
