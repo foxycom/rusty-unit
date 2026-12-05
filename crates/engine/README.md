@@ -35,8 +35,8 @@ The engine also generates one bounded inherent-method sequence per eligible
 struct, with scoped borrows if a supported method takes references. For simple
 generic free functions it samples the driver-selected concrete scalar signature.
 It can also construct eligible concrete named structs for by-value consumers.
-Escaping references, nested structs, mutation of statement sequences and
-DynaMOSA remain future milestones.
+Escaping references, nested structs, unrestricted statement-sequence generation
+and DynaMOSA remain future milestones.
 
 Sampling uses the documented SplitMix64 algorithm with the supplied 64-bit seed.
 Functions are selected round-robin in sorted-name order. Each argument is sampled
@@ -190,9 +190,22 @@ there are no retries or feedback-based parents, and there is no new IR version.
 An incomplete or timed-out run fails and keeps its stage logs rather than
 publishing coverage as if the batch finished.
 
-`make mutation-example` runs both modes on the toy crate with the same seed 42
-and 64 candidates. In this fixture, random search covered **7/7** normal-flow
-blocks (four archived tests), and scalar mutation covered **4/7** (two archived
-tests). Both runs had 64 passes, zero panics and no incomplete feedback. This
-compares a local walk with global sampling on one fixture, not general search
-quality.
+## Structural mutation
+
+`--algorithm structural-mutation` starts with the same seed programs. Each
+later candidate proposes inserting a self-contained copy of the target's
+original seed fragment with fresh value IDs, or deleting a statement and all
+transitive users of its result. Scope markers are not removed independently.
+An edit must preserve the primary target call and pass the same type, move
+and scope validation as any other program. At most one proposal of each kind
+is tried per slot; if neither is valid the parent is repeated. Insertions
+cannot grow a program beyond 256 statements. The summary records the edited
+literal slots and, for method targets, the actual call sequence.
+
+`make mutation-example` compares the three modes on the toy crate with seed
+42 and 64 candidates each. Random search covered **7/7** normal-flow blocks
+(four archived tests); scalar and structural mutation each covered **4/7**
+(two archived tests each). All three runs had 64 passes, zero panics and no
+incomplete feedback. This fixture is a regression check, not a measure of
+general search quality. Like scalar mutation, structural mutation is a
+pre-generated batch, not a feedback-guided search.

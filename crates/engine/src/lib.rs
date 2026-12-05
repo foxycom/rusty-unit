@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rusty_unit_core::associated::{Catalog, MethodSignatures, SCHEMA_VERSION};
 use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::test_case::{
-    Field, Output, Signature, Signatures, StructDefinition, Structs, TestCase, ValueType,
+    Field, Output, Signature, Signatures, Statement, StructDefinition, Structs, TestCase, ValueType,
 };
 use rusty_unit_core::{feedback::parse_trace, mir_model::Analysis};
 use serde::Serialize;
@@ -34,6 +34,7 @@ pub enum Algorithm {
     #[default]
     RandomSearch,
     ScalarMutation,
+    StructuralMutation,
 }
 
 impl Algorithm {
@@ -41,6 +42,7 @@ impl Algorithm {
         match self {
             Self::RandomSearch => "random-search",
             Self::ScalarMutation => "scalar-mutation",
+            Self::StructuralMutation => "structural-mutation",
         }
     }
 }
@@ -52,8 +54,9 @@ impl std::str::FromStr for Algorithm {
         match name {
             "random-search" => Ok(Self::RandomSearch),
             "scalar-mutation" => Ok(Self::ScalarMutation),
+            "structural-mutation" => Ok(Self::StructuralMutation),
             _ => Err(format!(
-                "unknown algorithm {name}; use random-search or scalar-mutation"
+                "unknown algorithm {name}; use random-search, scalar-mutation or structural-mutation"
             )),
         }
     }
@@ -588,17 +591,39 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
     for (index, target) in functions.iter().cycle().take(config.samples).enumerate() {
         let id = index as u64 + 1;
         let type_argument = generics.get(&target.name).map(|entry| entry.type_argument);
-        let parent_index = if algorithm == Algorithm::ScalarMutation {
+        let parent_index = if algorithm != Algorithm::RandomSearch {
             index.checked_sub(functions.len())
         } else {
             None
         };
         let (program, arguments, parent_id) = if let Some(parent_index) = parent_index {
             let parent = &candidates[parent_index];
-            let mut program = programs[parent_index].program.clone();
-            let mut arguments = parent.arguments.clone();
-            let parent_id =
-                if let Some((slot, value)) = mutation::change_scalar(&mut program, &mut random) {
+            let parent_program = &programs[parent_index].program;
+            if algorithm == Algorithm::StructuralMutation {
+                let fragment = &programs[index % functions.len()].program;
+                let changed =
+                    mutation::change_structure(parent_program, fragment, &mut random, |proposal| {
+                        proposal
+                            .statements
+                            .iter()
+                            .filter_map(Statement::call_path)
+                            .any(|path| path == target.name)
+                            && proposal
+                                .validate_with_catalogs(&signatures, &structs, &methods, &generics)
+                                .is_ok()
+                    });
+                if let Some(program) = changed {
+                    let arguments = mutation::scalar_slots(&program);
+                    (program, arguments, Some(parent.id))
+                } else {
+                    (parent_program.clone(), parent.arguments.clone(), None)
+                }
+            } else {
+                let mut program = parent_program.clone();
+                let mut arguments = parent.arguments.clone();
+                let parent_id = if let Some((slot, value)) =
+                    mutation::change_scalar(&mut program, &mut random)
+                {
                     *arguments
                         .get_mut(slot)
                         .ok_or("mutated literal has no corresponding seed slot")? = value;
@@ -606,7 +631,8 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 } else {
                     None
                 };
-            (program, arguments, parent_id)
+                (program, arguments, parent_id)
+            }
         } else {
             let arguments: Vec<_> = target
                 .layout
@@ -635,6 +661,17 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
             id,
             program.render_with_catalogs(&signatures, &structs, &methods, &generics)?,
         );
+        let call_sequence =
+            if algorithm == Algorithm::StructuralMutation && !target.method_chain.is_empty() {
+                program
+                    .statements
+                    .iter()
+                    .filter_map(Statement::call_path)
+                    .map(std::borrow::Cow::into_owned)
+                    .collect()
+            } else {
+                target.method_chain.clone()
+            };
         programs.push(SavedProgram { id, program });
         candidates.push(Candidate {
             id,
@@ -646,7 +683,7 @@ pub fn search_with_algorithm(config: Config, algorithm: Algorithm) -> Result<Sum
                 .unwrap()
                 .to_string_lossy()
                 .into_owned(),
-            call_sequence: target.method_chain.clone(),
+            call_sequence,
             type_argument,
             parent_id,
         });

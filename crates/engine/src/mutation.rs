@@ -2,6 +2,49 @@ use rusty_unit_core::test_case::{Literal, Statement, TestCase};
 
 use crate::Random;
 
+/// Try at most one insertion and one deletion. Only a validated proposal
+/// replaces the parent; regardless of the outcome the caller spends one slot.
+pub fn change_structure(
+    parent: &TestCase,
+    fragment: &TestCase,
+    random: &mut Random,
+    accept: impl Fn(&TestCase) -> bool,
+) -> Option<TestCase> {
+    const GROWTH_LIMIT: usize = 256;
+    let insert_first = random.next() & 1 == 0;
+    for insert in [insert_first, !insert_first] {
+        let proposal = if insert {
+            let index = (random.next() % (parent.statements.len() as u64 + 1)) as usize;
+            parent.insert_independent(index, fragment, GROWTH_LIMIT)
+        } else {
+            let index = (random.next() % parent.statements.len() as u64) as usize;
+            parent.remove_with_dependents(index)
+        };
+        if let Some(proposal) = proposal.filter(&accept) {
+            return Some(proposal);
+        }
+    }
+    None
+}
+
+pub fn scalar_slots(program: &TestCase) -> Vec<i32> {
+    program
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Literal {
+                value: Literal::I32(value),
+                ..
+            } => Some(*value),
+            Statement::Literal {
+                value: Literal::Bool(value),
+                ..
+            } => Some(i32::from(*value)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Change one literal without changing its type or value ID. Return its
 /// ordinal among literals and the new scalar seed slot used in run summaries.
 pub fn change_scalar(program: &mut TestCase, random: &mut Random) -> Option<(usize, i32)> {

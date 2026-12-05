@@ -16,12 +16,12 @@ search-example: engine
 
 mutation-example: engine
 	@run_root=$$(mktemp -d "$(CURDIR)/compiler/driver/target/mutation-example.XXXXXX") && \
-	for algorithm in random-search scalar-mutation; do \
+	for algorithm in random-search scalar-mutation structural-mutation; do \
 		printf '%s (seed 42, 64 candidates): ' "$$algorithm"; \
 		./compiler/driver/target/debug/rusty-unit search --algorithm "$$algorithm" \
 			--crate crates/engine/examples/toy --output "$$run_root/$$algorithm" --seed 42 --samples 64 || exit $$?; \
 	done && \
-	printf 'Random summary: %s/random-search/summary.json\nMutation summary: %s/scalar-mutation/summary.json\n' "$$run_root" "$$run_root"
+	printf 'Summaries: %s/{random-search,scalar-mutation,structural-mutation}/summary.json\n' "$$run_root"
 
 driver:
 	cargo build --locked -p rusty-unit-driver

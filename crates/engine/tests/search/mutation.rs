@@ -23,6 +23,91 @@ pub fn no_inputs() -> i32 {
 "#;
 
 #[test]
+fn structural_search_edits_real_method_programs_and_replays_its_archive() {
+    use rusty_unit_core::associated::MethodSignatures;
+
+    let source = include_str!("../../examples/methods/src/lib.rs");
+    let fixture = Fixture::new(source);
+    let run = |name| {
+        let mut config = fixture.config(name);
+        config.samples = 32;
+        search_with_algorithm(config, Algorithm::StructuralMutation).unwrap()
+    };
+    let summary = run("structural");
+    let repeated = run("repeat");
+    assert_eq!(summary.algorithm, "structural-mutation");
+    assert_eq!(summary.candidates.len(), 32);
+    assert_eq!(summary.passed + summary.failed, 32);
+    assert_eq!(summary.candidates, repeated.candidates);
+    assert_eq!(summary.archive, repeated.archive);
+    assert!(!summary.archive.is_empty());
+    let result = fixture.0.join("structural");
+    let ir_bytes = fs::read(result.join("test-cases.json")).unwrap();
+    assert_eq!(
+        ir_bytes,
+        fs::read(fixture.0.join("repeat/test-cases.json")).unwrap()
+    );
+    let ir: serde_json::Value = serde_json::from_slice(&ir_bytes).unwrap();
+    let signatures: Signatures = serde_json::from_value(ir["signatures"].clone()).unwrap();
+    let structs: Structs = serde_json::from_value(ir["structs"].clone()).unwrap();
+    let methods: MethodSignatures = serde_json::from_value(ir["methods"].clone()).unwrap();
+    let programs: Vec<TestCase> = ir["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| serde_json::from_value(case["program"].clone()).unwrap())
+        .collect();
+    let archive_source = fs::read_to_string(result.join("crate/src/lib.rs")).unwrap();
+    let verification = fs::read_to_string(result.join("verification.stdout")).unwrap();
+    let mut inserted = false;
+    let mut removed = false;
+    for (case, program) in summary.candidates.iter().zip(&programs) {
+        let rust = program
+            .render_with_methods(&signatures, &structs, &methods)
+            .unwrap();
+        let paths: Vec<_> = program
+            .statements
+            .iter()
+            .filter_map(Statement::call_path)
+            .collect();
+        assert_eq!(case.call_sequence, paths);
+        assert!(paths.iter().any(|path| path == "Point::new"));
+        let slots: Vec<_> = program
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::Literal {
+                    value: Literal::I32(value),
+                    ..
+                } => Some(*value),
+                Statement::Literal {
+                    value: Literal::Bool(value),
+                    ..
+                } => Some(i32::from(*value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(case.arguments, slots);
+        if let Some(parent) = case.parent_id {
+            let parent_len = programs[parent as usize - 1].statements.len();
+            inserted |= program.statements.len() > parent_len;
+            removed |= program.statements.len() < parent_len;
+        }
+        if summary.archive.contains(case) {
+            assert!(archive_source.contains(&rust));
+            assert!(verification.contains(&format!("rusty_tests::case_{} ... ok", case.id)));
+        }
+    }
+    assert!(inserted && removed);
+    assert!(!archive_source.contains("rusty_monitor"));
+    assert!(!result.join("crate/src/rusty_monitor.rs").exists());
+    assert_eq!(
+        fs::read(fixture.0.join("input/src/lib.rs")).unwrap(),
+        source.as_bytes()
+    );
+}
+
+#[test]
 fn mutation_preserves_typed_program_shape_and_uses_the_same_budget_as_random_search() {
     let fixture = Fixture::new(SOURCE);
     let run = |name, algorithm| {

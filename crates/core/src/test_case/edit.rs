@@ -1,0 +1,165 @@
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use super::{Statement, TestCase, ValueId};
+
+impl TestCase {
+    /// Insert a self-contained fragment with fresh value IDs. The caller must
+    /// still validate the combined program.
+    pub fn insert_independent(
+        &self,
+        index: usize,
+        fragment: &Self,
+        statement_limit: usize,
+    ) -> Option<Self> {
+        if index > self.statements.len()
+            || self
+                .statements
+                .len()
+                .checked_add(fragment.statements.len())?
+                > statement_limit
+        {
+            return None;
+        }
+        let offset = match self.statements.iter().filter_map(Statement::result).max() {
+            Some(id) => id.0.checked_add(1)?,
+            None => 0,
+        };
+        let mut inserted = Vec::with_capacity(fragment.statements.len());
+        for mut statement in fragment.statements.iter().cloned() {
+            statement.offset_ids(offset)?;
+            inserted.push(statement);
+        }
+        let mut statements = self.statements.clone();
+        statements.splice(index..index, inserted);
+        Some(Self {
+            schema_version: self.schema_version.max(fragment.schema_version),
+            statements,
+        })
+    }
+
+    /// Delete one statement and transitively discard users of removed values.
+    /// Scope markers are not independently removable. Revalidate before use.
+    pub fn remove_with_dependents(&self, index: usize) -> Option<Self> {
+        let target = self.statements.get(index)?;
+        if matches!(target, Statement::BeginScope | Statement::EndScope) {
+            return None;
+        }
+        let mut removed = BTreeSet::new();
+        let mut statements = Vec::with_capacity(self.statements.len() - 1);
+        for (position, statement) in self.statements.iter().enumerate() {
+            if position == index || statement.uses_any(&removed) {
+                removed.extend(statement.result());
+            } else {
+                statements.push(statement.clone());
+            }
+        }
+        Some(Self {
+            schema_version: self.schema_version,
+            statements,
+        })
+    }
+}
+
+impl Statement {
+    /// The catalog/MIR path for a call, as opposed to a source-code expression.
+    pub fn call_path(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Call { function, .. }
+            | Self::GenericCall { function, .. }
+            | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
+            Self::GenericAssociatedCall {
+                owner, function, ..
+            } => Some(Cow::Owned(owner.method_path(function))),
+            _ => None,
+        }
+    }
+
+    fn result(&self) -> Option<ValueId> {
+        match self {
+            Self::Literal { result, .. }
+            | Self::Construct { result, .. }
+            | Self::ConstructGeneric { result, .. }
+            | Self::Borrow { result, .. } => Some(*result),
+            Self::Call { result, .. }
+            | Self::GenericCall { result, .. }
+            | Self::AssociatedCall { result, .. }
+            | Self::GenericAssociatedCall { result, .. } => *result,
+            Self::BeginScope | Self::EndScope => None,
+        }
+    }
+
+    fn uses_any(&self, values: &BTreeSet<ValueId>) -> bool {
+        match self {
+            Self::Construct { fields, .. } | Self::ConstructGeneric { fields, .. } => {
+                fields.iter().any(|field| values.contains(&field.value))
+            }
+            Self::AssociatedCall {
+                receiver,
+                arguments,
+                ..
+            }
+            | Self::GenericAssociatedCall {
+                receiver,
+                arguments,
+                ..
+            } => {
+                receiver.is_some_and(|id| values.contains(&id))
+                    || arguments.iter().any(|id| values.contains(id))
+            }
+            Self::Call { arguments, .. } | Self::GenericCall { arguments, .. } => {
+                arguments.iter().any(|id| values.contains(id))
+            }
+            Self::Borrow { source, .. } => values.contains(source),
+            Self::BeginScope | Self::EndScope | Self::Literal { .. } => false,
+        }
+    }
+
+    fn offset_ids(&mut self, offset: u32) -> Option<()> {
+        let shift = |id: &mut ValueId| {
+            id.0 = id.0.checked_add(offset)?;
+            Some(())
+        };
+        match self {
+            Self::Literal { result, .. } => shift(result)?,
+            Self::Borrow { result, source, .. } => {
+                shift(result)?;
+                shift(source)?;
+            }
+            Self::Construct { result, fields, .. }
+            | Self::ConstructGeneric { result, fields, .. } => {
+                shift(result)?;
+                for field in fields {
+                    shift(&mut field.value)?;
+                }
+            }
+            Self::Call {
+                arguments, result, ..
+            }
+            | Self::GenericCall {
+                arguments, result, ..
+            }
+            | Self::AssociatedCall {
+                arguments, result, ..
+            }
+            | Self::GenericAssociatedCall {
+                arguments, result, ..
+            } => {
+                for id in arguments.iter_mut().chain(result.iter_mut()) {
+                    shift(id)?;
+                }
+                if let Self::AssociatedCall {
+                    receiver: Some(id), ..
+                }
+                | Self::GenericAssociatedCall {
+                    receiver: Some(id), ..
+                } = self
+                {
+                    shift(id)?;
+                }
+            }
+            Self::BeginScope | Self::EndScope => {}
+        }
+        Some(())
+    }
+}

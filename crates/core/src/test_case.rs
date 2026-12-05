@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::associated::{MethodSignatures, ReceiverMode};
 use crate::generic::{GenericSignatures, GenericStructType, ScalarArgument};
 
+mod edit;
 mod ownership;
 use ownership::{Access, Ownership};
 

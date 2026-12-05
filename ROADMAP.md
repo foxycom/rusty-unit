@@ -58,9 +58,9 @@ complete replacement for the old generator's typed test-case model.
 
 ### Resume checkpoint and working rules
 
-Last completed milestone: validated scalar mutation in the typed IR (5a).
-The obsolete metrics tools have been retired. Resume with statement
-insertion/removal and dependency repair (5b). The primitive demo still
+Last completed milestone: validated structural mutation in the typed IR (5b).
+The obsolete metrics tools have been retired. Resume with constant and callable
+seeding (5c). The primitive demo still
 archives four tests covering seven normal-flow blocks; the separate struct demo
 archives three tests covering six normal-flow blocks (seed 42, 64 candidates).
 These are regression fixtures, not a claim about arbitrary crates or a required
@@ -210,11 +210,17 @@ unsupported constraints. Do not silently erase type parameters or lifetimes.
   `make mutation-example` compares coverage and failures against the baseline.
   This is a batch mutation baseline, not a port of Java's Gaussian integer delta
   or a feedback-guided search.
-- **5b — Next: statement insertion/removal.** Repair value dependencies after
-  each edit and validate types, moves and scopes before executing the result.
+- **5b — Implemented: statement insertion/removal.** Insert a self-contained
+  fragment with fresh IDs, or delete an instruction and the transitive users
+  of its result. Keep scope delimiters and the primary target, validate the
+  edited IR, and bound growth to 256 statements. Compare with both existing
+  modes using `make mutation-example`.
+- **5c — Next: constructor/callable and constant seeding.** Use compiler-backed
+  facts and typed constructors/calls to propose useful start programs. Compare
+  with unseeded baselines at the same candidate budget.
 
-Continue with typed statement edits validated after every change, then
-constant/callable seeding and type-safe crossover. Compare against seeded
+Continue with constant/callable seeding and type-safe crossover, validating
+every edited program. Compare against seeded
 random search under identical candidate budgets. Only then add dynamic target
 selection, non-dominated sorting and DynaMOSA's archive/selection logic.
 Acceptance includes deterministic small-fixture runs, valid emitted tests and
@@ -273,7 +279,9 @@ references, not an alternate supported application.
   HIR contract/report, MIR CFG/CDG policies, instrumentation and execution feedback.
   Focused associated-call and generic fixtures are in separate smoke modules.
 - `crates/engine/tests/search/mutation.rs`: equal budgets, deterministic
-  lineage, exact literal changes, and instrumented execution plus archive replay.
+  lineage, exact literal changes, structural edits, and archive replay.
+- `crates/core/tests/structural_edit.rs`: fresh IDs on insertion, cascading
+  removal of dependent statements, and preserved scope delimiters.
 - Validate with `cargo fmt --all --check`, `make build`, and `make test-driver`.
   Re-run the primitive, struct, method, borrow, generic, generic-struct and
   generic-method and mutation CLI examples when generation/execution
