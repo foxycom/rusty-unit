@@ -108,6 +108,15 @@ pub enum Output {
     CheckableU8,
     /// Same unit enum as the single by-value receiver; may be asserted, not bound.
     CheckableEnum,
+    /// An infallible constructor used only by the repeated-move scenario.
+    MoveConstructor {
+        owner: String,
+    },
+    /// A checked mutable receiver with two usize coordinates and a local enum error.
+    MoveMethod {
+        owner: String,
+        error: UnitEnum,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +133,14 @@ pub struct Signature {
     pub output: Output,
 }
 pub type Signatures = BTreeMap<String, Signature>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepeatedMove {
+    pub row: u8,
+    pub column: u8,
+    pub error_variant: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -170,6 +187,11 @@ pub enum Statement {
         encode: String,
         decode: String,
         argument: ValueId,
+    },
+    AssertRepeatedMove {
+        constructor: String,
+        method: String,
+        check: RepeatedMove,
     },
     AssertU8 {
         function: String,
@@ -227,6 +249,24 @@ enum EnumAssertion<'a> {
 }
 
 impl TestCase {
+    pub fn from_repeated_move(
+        constructor: &str,
+        method: &str,
+        check: RepeatedMove,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        let program = Self {
+            schema_version: 15,
+            statements: vec![Statement::AssertRepeatedMove {
+                constructor: constructor.into(),
+                method: method.into(),
+                check,
+            }],
+        };
+        program.validate(signatures)?;
+        Ok(program)
+    }
+
     pub fn from_string_input(
         function: &str,
         input: String,
@@ -620,7 +660,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=14) {
+        if !matches!(self.schema_version, 1..=15) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -743,6 +783,53 @@ impl TestCase {
                         signature.output == Output::ResultCowStr && signature.parameters == [ValueType::Str]
                     }).ok_or_else(|| format!("statement {index}: {function} must accept a string and return Result<Cow<str>, _>"))?;
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
+                }
+                Statement::AssertRepeatedMove {
+                    constructor,
+                    method,
+                    check,
+                } => {
+                    if self.schema_version < 15 || !valid_path(constructor) || !valid_path(method) {
+                        return Err("repeated moves require IR v15 and valid callable paths".into());
+                    }
+                    let Some(Signature {
+                        parameters,
+                        output: Output::MoveConstructor { owner },
+                    }) = signatures.get(constructor)
+                    else {
+                        return Err("unsupported repeated-move constructor".into());
+                    };
+                    let Some(Signature {
+                        parameters: method_parameters,
+                        output:
+                            Output::MoveMethod {
+                                owner: receiver,
+                                error,
+                            },
+                    }) = signatures.get(method)
+                    else {
+                        return Err("unsupported repeated-move method".into());
+                    };
+                    if owner != receiver || !parameters.is_empty() || !method_parameters.is_empty()
+                    {
+                        return Err(
+                            "repeated-move constructor and method do not share an owner".into()
+                        );
+                    }
+                    if check.row > 2 || check.column > 2 {
+                        return Err("repeated-move coordinates must be within 0..=2".into());
+                    }
+                    if !valid_path(&error.path)
+                        || !valid_path(&check.error_variant)
+                        || check.error_variant.contains("::")
+                        || !error.variants.contains(&check.error_variant)
+                    {
+                        return Err(format!(
+                            "unknown repeated-move error variant {}",
+                            check.error_variant
+                        ));
+                    }
                     None
                 }
                 Statement::AssertTextRoundTrip {
@@ -1013,6 +1100,12 @@ impl TestCase {
                 "statement {index}: a checkable u8 result requires IR v12"
             ));
         }
+        if matches!(
+            signature.output,
+            Output::MoveConstructor { .. } | Output::MoveMethod { .. }
+        ) {
+            return Err("repeated-move calls are only supported inside their scenario".into());
+        }
         if signature.output == Output::CowStr && self.schema_version < 14 {
             return Err(format!("statement {index}: a Cow encoder requires IR v14"));
         }
@@ -1177,6 +1270,24 @@ impl TestCase {
                     text.push_str(&format!(
                         "assert_eq!(crate::{function}(value_{}).ok().as_deref(), ::core::option::Option::Some({expected:?}), \"{function}: unexpected text result\");\n",
                         argument.0
+                    ));
+                }
+                Statement::AssertRepeatedMove {
+                    constructor,
+                    method,
+                    check,
+                } => {
+                    let Output::MoveMethod { error, .. } = &signatures[method].output else {
+                        unreachable!("validated repeated move");
+                    };
+                    let RepeatedMove {
+                        row,
+                        column,
+                        error_variant,
+                    } = check;
+                    text.push_str(&format!(
+                        "{{\nlet mut game = crate::{constructor}().ok().expect(\"game constructor must succeed\");\nassert!(crate::{method}(&mut game, {row}_usize, {column}_usize).is_ok(), \"first move must succeed\");\nassert!(matches!(crate::{method}(&mut game, {row}_usize, {column}_usize), ::core::result::Result::Err(crate::{}::{error_variant})), \"second move must be rejected with {error_variant}\");\n}}\n",
+                        error.path
                     ));
                 }
                 Statement::AssertTextRoundTrip {

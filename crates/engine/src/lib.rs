@@ -9,7 +9,7 @@ mod mutation;
 mod seeding;
 mod selection;
 
-pub use import::preview_archive_import;
+pub use import::{preview_archive_import, preview_archive_patch};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -22,8 +22,8 @@ use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::mir_model::Analysis;
 use rusty_unit_core::report::{SKIP_REPORT_SCHEMA_VERSION, SkipReport, SkipScope, SkippedItem};
 use rusty_unit_core::test_case::{
-    Field, Output, ResultExpectation, Signature, Signatures, Statement, StructDefinition, Structs,
-    TestCase, ValueType,
+    Field, Output, RepeatedMove, ResultExpectation, Signature, Signatures, Statement,
+    StructDefinition, Structs, TestCase, ValueType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,8 +50,17 @@ pub struct SearchOptions {
     pub cargo_features: CargoFeatures,
     pub parser_corpus: Option<PathBuf>,
     pub enum_method_checks: Option<PathBuf>,
+    pub repeated_move_checks: Option<PathBuf>,
     pub enum_sampling: EnumSampling,
     pub package: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RepeatedMoveCorpus {
+    constructor: String,
+    method: String,
+    cases: Vec<RepeatedMove>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -314,6 +323,22 @@ pub fn search_with_options(
         .map(|path| read_json(path).map_err(|error| format!("enum method checks: {error}")))
         .transpose()?
         .unwrap_or_default();
+    let repeated_moves: Option<RepeatedMoveCorpus> = options
+        .repeated_move_checks
+        .as_ref()
+        .map(|path| read_json(path))
+        .transpose()?;
+    if let Some(plan) = &repeated_moves {
+        if options.parser_corpus.is_some() || options.enum_method_checks.is_some() {
+            return Err("repeated-move checks are a standalone corpus".into());
+        }
+        if plan.cases.len() != config.samples {
+            return Err(format!(
+                "repeated-move sample budget must match its {} explicit cases",
+                plan.cases.len()
+            ));
+        }
+    }
     let driver = config
         .driver
         .canonicalize()
@@ -943,6 +968,45 @@ pub fn search_with_options(
             });
         }
     }
+    if let Some(plan) = &repeated_moves {
+        let mut selected = Signatures::new();
+        for path in [&plan.constructor, &plan.method] {
+            let signature = mir
+                .repeated_move_targets
+                .get(path)
+                .ok_or_else(|| format!("unsupported repeated-move callable {path}"))?;
+            if !bodies
+                .get(path.as_str())
+                .is_some_and(|body| body.control_dependence.status == "complete")
+            {
+                return Err(format!("repeated-move callable {path} lacks complete MIR"));
+            }
+            selected.insert(path.clone(), signature.clone());
+        }
+        for check in &plan.cases {
+            TestCase::from_repeated_move(
+                &plan.constructor,
+                &plan.method,
+                check.clone(),
+                &selected,
+            )?;
+        }
+        let source = Path::new(&bodies[plan.method.as_str()].src_file_path)
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        functions = vec![Callable {
+            name: plan.method.clone(),
+            source,
+            layout: Vec::new(),
+            method_chain: vec![
+                plan.constructor.clone(),
+                plan.method.clone(),
+                plan.method.clone(),
+            ],
+        }];
+        signatures = selected;
+        write_json(&output.join("repeated-move-checks.json"), plan)?;
+    }
     skipped_items.retain(|item| {
         if item.scope != SkipScope::Api {
             return true;
@@ -958,7 +1022,7 @@ pub fn search_with_options(
                             .is_some_and(|(path, _)| path == item.path)
                     })
             }
-            "method" => !methods.contains_key(&item.path),
+            "method" => !methods.contains_key(&item.path) && !signatures.contains_key(&item.path),
             _ => true,
         }
     });
@@ -1210,9 +1274,13 @@ pub fn search_with_options(
             .get(target.name.as_str())
             .map_or(&[][..], Vec::as_slice);
         let enum_check = enum_checks_for_target.get(visit);
+        let repeated_check = repeated_moves
+            .as_ref()
+            .map(|plan| (&plan.constructor, &plan.method, &plan.cases[visit]));
         let enum_pass = &mut enum_passes[target_index];
         let can_edit = string_argument.is_none()
             && enum_check.is_none()
+            && repeated_check.is_none()
             && !enum_pass
                 .as_ref()
                 .is_some_and(seeding::EnumPass::has_remaining);
@@ -1265,7 +1333,17 @@ pub fn search_with_options(
         } else {
             None
         };
-        let (program, arguments, parent_id) = if let Some(input) = string_argument {
+        let (program, arguments, parent_id) = if let Some((constructor, method, check)) =
+            repeated_check
+        {
+            let program =
+                TestCase::from_repeated_move(constructor, method, check.clone(), &signatures)?;
+            (
+                program,
+                vec![i32::from(check.row), i32::from(check.column)],
+                None,
+            )
+        } else if let Some(input) = string_argument {
             let program = match parser_expectation {
                 Some(seeding::ParserExpectation::Result(expected)) => {
                     TestCase::from_checked_string_input(
@@ -1412,11 +1490,14 @@ pub fn search_with_options(
             target.method_chain.clone()
         };
         programs.push(SavedProgram { id, program });
-        let (expected_u8, expected_variant) = match enum_check.map(|(_, expected)| expected) {
+        let (expected_u8, mut expected_variant) = match enum_check.map(|(_, expected)| expected) {
             Some(EnumMethodExpectation::U8(value)) => (Some(*value), None),
             Some(EnumMethodExpectation::Variant(variant)) => (None, Some(variant.clone())),
             None => (None, None),
         };
+        if let Some((_, _, check)) = repeated_check {
+            expected_variant = Some(check.error_variant.clone());
+        }
         let (expected_result, expected_text) = match parser_expectation {
             Some(seeding::ParserExpectation::Result(value)) => (Some(*value), None),
             Some(seeding::ParserExpectation::Text { text }) => (None, Some(text.clone())),
@@ -1647,6 +1728,11 @@ impl ProgramCatalogs<'_> {
                     && (schema_version >= 10 || signature.output != Output::ResultDuration)
                     && (schema_version >= 12 || signature.output != Output::CheckableU8)
                     && (schema_version >= 14 || signature.output != Output::CowStr)
+                    && (schema_version >= 15
+                        || !matches!(
+                            signature.output,
+                            Output::MoveConstructor { .. } | Output::MoveMethod { .. }
+                        ))
                     && (schema_version >= 13
                         || !matches!(
                             signature.output,

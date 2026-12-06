@@ -414,15 +414,21 @@ pub(crate) fn enum_target(tcx: TyCtxt<'_>, item: &Item<'_>) -> Option<(String, S
 }
 
 fn unit_enum(tcx: TyCtxt<'_>, id: DefId) -> Option<UnitEnum> {
+    id.as_local()?;
+    if !accessible_from_root(tcx, id) {
+        return None;
+    }
+    unit_enum_at(tcx, id, tcx.def_path_str(id))
+}
+
+fn unit_enum_at(tcx: TyCtxt<'_>, id: DefId, path: String) -> Option<UnitEnum> {
     let local = id.as_local()?;
     if tcx.def_kind(id) != DefKind::Enum
         || tcx.generics_of(id).count() != 0
         || tcx.def_span(local).from_expansion()
-        || !accessible_from_root(tcx, id)
     {
         return None;
     }
-    let path = tcx.def_path_str(id);
     if !valid_path(&path) {
         return None;
     }
@@ -439,6 +445,122 @@ fn unit_enum(tcx: TyCtxt<'_>, id: DefId) -> Option<UnitEnum> {
         })
         .collect::<Option<Vec<_>>>()?;
     Some(UnitEnum { path, variants })
+}
+
+/// Public inherent methods for the bounded repeated-position test protocol.
+pub(crate) fn repeated_move_target(
+    tcx: TyCtxt<'_>,
+    item: &ImplItem<'_>,
+) -> Option<(String, String, Signature)> {
+    let ImplItemKind::Fn(header, _) = item.kind else {
+        return None;
+    };
+    let id = item.owner_id.def_id.to_def_id();
+    if !matches!(item.impl_kind, ImplItemImplKind::Inherent { .. })
+        || !tcx.visibility(id).is_public()
+        || item.span.from_expansion()
+        || header.header.is_unsafe()
+        || header.header.is_async()
+        || tcx.generics_of(id).count() != 0
+    {
+        return None;
+    }
+    let env = ty::TypingEnv::non_body_analysis(tcx, id);
+    let owner =
+        tcx.normalize_erasing_regions(env, tcx.type_of(tcx.parent(id)).instantiate_identity());
+    let TyKind::Adt(owner_def, generics) = owner.kind() else {
+        return None;
+    };
+    if !owner_def.is_struct() || !generics.is_empty() || !owner_def.did().is_local() {
+        return None;
+    }
+    let sig = tcx
+        .normalize_erasing_regions(env, tcx.fn_sig(id).instantiate_identity())
+        .skip_binder();
+    let TyKind::Adt(result, args) = sig.output().kind() else {
+        return None;
+    };
+    if sig.abi() != rustc_abi::ExternAbi::Rust
+        || sig.c_variadic()
+        || !tcx.is_diagnostic_item(rustc_span::sym::Result, result.did())
+    {
+        return None;
+    }
+    let owner_path = callable_type_path(tcx, owner_def.did())?;
+    let has_self = matches!(
+        tcx.associated_item(id).kind,
+        ty::AssocKind::Fn { has_self: true, .. }
+    );
+    let output = match sig.inputs() {
+        [] if !has_self
+            && args.type_at(0) == owner
+            && (args.type_at(1).is_never()
+                || matches!(args.type_at(1).kind(), TyKind::Adt(error, error_args)
+                    if error_args.is_empty() && error.is_enum() && error.variants().is_empty())) =>
+        {
+            Output::MoveConstructor {
+                owner: owner_path.clone(),
+            }
+        }
+        [receiver, row, column]
+            if has_self
+                && *row == tcx.types.usize
+                && *column == tcx.types.usize
+                && args.type_at(0).is_unit()
+                && matches!(receiver.kind(), TyKind::Ref(_, inner, mutability)
+                if *inner == owner && mutability.is_mut()) =>
+        {
+            let TyKind::Adt(error, error_args) = args.type_at(1).kind() else {
+                return None;
+            };
+            if !error_args.is_empty() {
+                return None;
+            }
+            let error = unit_enum_at(tcx, error.did(), callable_type_path(tcx, error.did())?)?;
+            Output::MoveMethod {
+                owner: owner_path.clone(),
+                error,
+            }
+        }
+        _ => return None,
+    };
+    let name = format!("{owner_path}::{}", item.ident.name);
+    if !valid_path(&name) {
+        return None;
+    }
+    Some((
+        name,
+        source_path(tcx, item.span).ok()?,
+        Signature {
+            parameters: Vec::new(),
+            output,
+        },
+    ))
+}
+
+/// Use a compiler-resolved public alias if the definition is in a hidden child module.
+fn callable_type_path(tcx: TyCtxt<'_>, id: DefId) -> Option<String> {
+    if !id.is_local() || !tcx.visibility(id).is_public() {
+        return None;
+    }
+    if accessible_from_root(tcx, id) {
+        return Some(tcx.def_path_str(id));
+    }
+    let parent = tcx.opt_parent(tcx.opt_parent(id)?)?;
+    if tcx.def_kind(parent) != DefKind::Mod || !accessible_from_root(tcx, parent) {
+        return None;
+    }
+    let export = tcx
+        .module_children_local(parent.expect_local())
+        .iter()
+        .filter(|child| child.vis.is_public() && child.res.opt_def_id() == Some(id))
+        .min_by_key(|child| child.ident.name.as_str())?;
+    let name = export.ident.name;
+    Some(if parent.is_crate_root() {
+        name.to_string()
+    } else {
+        format!("{}::{name}", tcx.def_path_str(parent))
+    })
 }
 
 /// Public inherent `fn(self, i32) -> u8` or `fn(self) -> Self` on a local unit enum.

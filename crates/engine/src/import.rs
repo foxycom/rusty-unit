@@ -76,7 +76,7 @@ pub fn preview_archive_import(archive: &Path, workspace: &Path) -> Result<Import
             destination,
             behavior_checks: cases.behavior_checks.len(),
             coverage_only: cases.coverage_only.len(),
-            existing_test_module: contents.contains("mod rusty_tests"),
+            existing_test_module: has_test_module(&contents),
         });
     }
     let manifest_path = cargo_manifest
@@ -102,6 +102,100 @@ pub fn preview_archive_import(archive: &Path, workspace: &Path) -> Result<Import
     }
     replay.extend(["--".into(), "rusty_tests::case_".into()]);
     Ok(ImportPreview { modules, replay })
+}
+
+/// Return an append-only Git-compatible patch without modifying the workspace.
+pub fn preview_archive_patch(archive: &Path, workspace: &Path) -> Result<String> {
+    let workspace = workspace
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let preview = preview_archive_import(archive, &workspace)?;
+    let mut patch = String::new();
+    let mut destinations = std::collections::BTreeSet::new();
+    for module in preview.modules {
+        let destination = &module.destination;
+        if !destinations.insert(destination.clone()) {
+            return Err(format!(
+                "duplicate import destination: {}",
+                destination.display()
+            ));
+        }
+        let contents = fs::read_to_string(destination).map_err(|error| error.to_string())?;
+        if has_test_module(&contents) {
+            return Err(format!(
+                "existing rusty_tests module in {}",
+                destination.display()
+            ));
+        }
+        let generated = fs::read_to_string(module.generated).map_err(|error| error.to_string())?;
+        let path = destination
+            .strip_prefix(&workspace)
+            .map_err(|error| error.to_string())?;
+        let path = path
+            .to_str()
+            .ok_or("import destination path is not UTF-8")?;
+        patch.push_str(&format!(
+            "--- {}\n+++ {}\n",
+            patch_path('a', path),
+            patch_path('b', path)
+        ));
+        let lines = contents.lines().count();
+        let last = contents
+            .strip_suffix('\n')
+            .unwrap_or(&contents)
+            .rsplit('\n')
+            .next()
+            .unwrap();
+        let added = generated.split_terminator('\n').count();
+        if lines == 0 {
+            patch.push_str(&format!("@@ -0,0 +1,{} @@\n+\n", added + 1));
+        } else if contents.ends_with('\n') {
+            patch.push_str(&format!(
+                "@@ -{lines},1 +{lines},{} @@\n {last}\n+\n",
+                added + 2
+            ));
+        } else {
+            patch.push_str(&format!(
+                "@@ -{lines},1 +{lines},{} @@\n-{last}\n\\ No newline at end of file\n+{last}\n",
+                added + 1
+            ));
+        }
+        for line in generated.split_terminator('\n') {
+            patch.push_str(&format!("+{line}\n"));
+        }
+        if !generated.is_empty() && !generated.ends_with('\n') {
+            patch.push_str("\\ No newline at end of file\n");
+        }
+    }
+    Ok(patch)
+}
+
+fn has_test_module(contents: &str) -> bool {
+    let mut previous = "";
+    let words = contents.split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '#'));
+    for word in words.filter(|word| !word.is_empty()) {
+        if previous == "mod" && word.trim_start_matches("r#") == "rusty_tests" {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+fn patch_path(prefix: char, path: &str) -> String {
+    let mut quoted = format!("\"{prefix}/");
+    for byte in path.bytes() {
+        match byte {
+            b'\\' | b'"' => {
+                quoted.push('\\');
+                quoted.push(char::from(byte));
+            }
+            b' '..=b'~' => quoted.push(char::from(byte)),
+            _ => quoted.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn existing_file(root: &Path, relative: &Path) -> Result<PathBuf> {

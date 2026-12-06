@@ -1,6 +1,9 @@
 //! Small file-backed monitor for instrumentation smoke tests. This is separate
 //! from the legacy Redis runtime and is not an experiment-storage migration.
 
+// Unit-test harnesses link std even when the library itself is no_std.
+extern crate std;
+
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};

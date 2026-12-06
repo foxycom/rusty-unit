@@ -1,0 +1,8 @@
+{
+  "constructor": "tictactoe::Game::new",
+  "method": "tictactoe::Game::put",
+  "cases": [
+    { "row": 1, "column": 1, "error_variant": "PositionOccupied" },
+    { "row": 0, "column": 0, "error_variant": "PositionOccupied" }
+  ]
+}

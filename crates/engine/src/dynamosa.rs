@@ -178,6 +178,7 @@ mod tests {
             cow_str_string_targets: BTreeSet::new(),
             enum_targets: Default::default(),
             enum_method_targets: Default::default(),
+            repeated_move_targets: Default::default(),
         };
         let selected = BTreeSet::from(["target"]);
         let mut archive = DynamicSearch::new(&mir, &selected);

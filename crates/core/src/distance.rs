@@ -108,7 +108,7 @@ pub fn int_distances(
         Operator::Ge => (difference, 0),
     };
     if negated {
-        std::mem::swap(&mut when_true, &mut when_false);
+        core::mem::swap(&mut when_true, &mut when_false);
     }
     let clamp = |value: u128| value.min(u128::from(MAX_DISTANCE)) as u64;
     Distances {

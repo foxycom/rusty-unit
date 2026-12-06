@@ -477,18 +477,19 @@ passed and both archived tests replayed without instrumentation. Coverage was
 `time-core`. The inputs are limited to named unit variants of a local enum;
 there is no general enum generator or return-value oracle.
 
-### Reproducing the three release runs
+### Reproducing the four release runs
 
-Use the unpacked releases `quick-xml-0.42.0`, `time-0.3.55` and
-`humantime-2.4.0` with their original lockfiles and cached Cargo dependencies.
-With `jq` installed, run:
+Use the unpacked releases `quick-xml-0.42.0`, `time-0.3.55`,
+`humantime-2.4.0` and `gamie-0.14.0` with their original lockfiles and cached
+Cargo dependencies. With `jq` and Git installed, run:
 
 ```sh
 CARGO_NET_OFFLINE=true make real-crates CRATES_DIR=/path/to/unpacked-releases
 ```
 
-The [runner](experiments/real-crates.sh) uses DynaMOSA at seed 42, default
-features and budgets of 48, 48 and 96 candidates respectively. Its combined
+The [runner](experiments/real-crates.sh) uses DynaMOSA at seed 42 with
+budgets of 48, 48, 96 and 2 candidates respectively. It enables `tictactoe`
+for `gamie`; the other runs use default features. Its combined
 `replay-report.json` (schema 2) records versions, exercised targets, both
 aggregate and per-function block coverage, and how many archived tests passed
 without instrumentation. Each run also retains
@@ -505,16 +506,24 @@ coverage is reported, not used as a CI threshold.
 | Quick-XML 0.42.0 | 47/55 | 7 passed |
 | Time 0.3.55 | 41/56 | 30 passed |
 | Humantime 2.4.0 | 171/179 | 28 passed |
+| Gamie 0.14.0 (Tic-Tac-Toe) | 16/19 | 2 passed |
 
 The [Quick-XML checks](experiments/quick-xml-expectations.json) assert that
 `unescape("a &amp; b")` returns the exact text `a & b`, not just `Ok`.
 They also check that `unescape(escape(s))` returns `s` for two explicit inputs.
 IR v14 records the round trip, using the compiler-checked string-literal
 instantiation of the generic encoder.
-The runner previews the verified archive against a fresh Quick-XML copy,
-appends the mapped test modules there, and requires the same archive IDs to
-pass with no compiler wrapper. The combined report records this import replay
-separately.
+The runner exports a patch from the verified archive against a fresh
+Quick-XML copy, checks and applies it with Git, and requires the same archive
+IDs to pass with no compiler wrapper. The combined report records this import
+replay separately.
+
+The [gamie checks](experiments/gamie-repeated-move-checks.json) exercise
+`Game::new()` and two calls to `Game::put` on the same board. The first move
+must succeed; a second move on the same square must return
+`Error::PositionOccupied`. IR v15 records this bounded scenario, including
+explicit positions for the center and a corner. The compiler verifies the
+constructor, mutable receiver signature, error type, and public re-exports.
 
 The [Time checks](experiments/time-enum-method-checks.json) keep the two
 February assertions and also pin `Month::next(December)` to January and

@@ -183,6 +183,21 @@ or `Debug`.
 IR v12 records exact `u8` assertions; IR v13 records exact variant assertions.
 These checks do not infer expectations or enable general return-value chains.
 
+### Repeated-move checks
+
+`--repeated-move-checks PATH` runs an explicit, standalone scenario corpus
+instead of the automatic targets. Set `--samples` to the number of corpus
+cases. Each case constructs a fresh game, places a piece at the supplied
+zero-based row and column (0–2), then asserts that repeating the same move on
+the same receiver returns the named error variant. The first call must succeed.
+
+IR v15 supports a public no-argument `Result<Self, E>` constructor with an
+uninhabited error, and a public inherent `(&mut self, usize, usize) -> Result<(), E>`
+method of the same type with a local fieldless enum error. The compiler checks
+the types and public paths, including direct public re-exports from hidden
+child modules. Coordinates and expectations come from the corpus, not MIR;
+this is not general synthesis of stateful traces or input preconditions.
+
 ### Constant seeding
 
 `--algorithm constant-seeding` requests MIR schema 2 to read resolved `i32`
@@ -311,6 +326,8 @@ graphs remain outside dynamic activation.
   instantiations, concrete generic struct definitions and their consumers.
   Missing output from an older driver is treated as no generic targets.
 - `enum-method-checks.json`: exact user-supplied enum-method checks when opted in.
+- `repeated-move-checks.json`: verified constructor, method, and checked positions
+  for the standalone repeated-move corpus.
 - `skipped.json` (schema 1): sorted, deduplicated diagnostics from the driver
   and engine. Each item records a scope (`api`, `instantiation`, or
   `method_sequence`), stage, kind, path, and human-readable reason.
@@ -341,7 +358,7 @@ graphs remain outside dynamic activation.
   IR v8. Explicit parser variant and duration checks use IR v9 and v10;
   fieldless enum variants use IR v11, checkable `u8` methods use IR v12,
   exact text and enum transitions use IR v13, and explicit text round trips
-  and literal-backed Cow encoders use IR v14.
+  and literal-backed Cow encoders use IR v14. Repeated-move checks use IR v15.
 - `crate/`: the runnable library copy containing only archived passing tests at the
   end of a successful run. The archive is verified again without instrumentation.
   The temporary monitor module and its two runtime files are removed from this
@@ -372,12 +389,18 @@ the replay command as an argument list. Missing files and paths resolving
 outside the archive or destination workspace are rejected. The preview does
 not verify that a destination workspace is at the original revision.
 
-After review, append each generated file to its destination in the workspace,
-with a separating newline. Do not replace the source file or put the module
-under Cargo's integration test directory: the generated unit tests can rely
-on the original module's visibility context. If importing again, replace
-the prior generated module rather than adding a second one. The engine
-never edits the input workspace.
+To review and check the exact changes instead of appending the modules by
+hand, export a unified diff and test it from the workspace root:
+
+```sh
+rusty-unit import-patch --archive /path/to/run --crate . > rusty-unit.patch
+git apply --check rusty-unit.patch
+```
+
+The export is read-only and refuses destinations with an existing
+`rusty_tests` module. Apply a reviewed patch with `git apply rusty-unit.patch`;
+it appends the unit tests to the original source files, preserving the
+module's visibility context. The engine never edits the input workspace.
 
 From the original workspace root, use the toolchain, package and feature options
 recorded in the manifest to replay with no compiler wrapper:

@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rusty_unit_engine::{
-    Algorithm, Config, SearchOptions, preview_archive_import, search_with_options,
+    Algorithm, Config, SearchOptions, preview_archive_import, preview_archive_patch,
+    search_with_options,
 };
 
 fn main() -> ExitCode {
@@ -11,11 +12,14 @@ fn main() -> ExitCode {
         println!(
             "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--enum-sampling distinct|random] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\nrusty-unit import-preview --archive RUN_DIRECTORY --crate PATH\n\nDefault algorithm: random-search. The default enum policy tries each variant before repeating.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
+        println!(
+            "rusty-unit import-patch --archive RUN_DIRECTORY --crate PATH\nUse --repeated-move-checks PATH with search for a standalone board scenario corpus."
+        );
         return ExitCode::SUCCESS;
     }
     let result = (|| {
-        if args[0] == "import-preview" {
-            return import_preview(&args[1..]);
+        if matches!(args[0].as_str(), "import-preview" | "import-patch") {
+            return import_preview(&args[0], &args[1..]);
         }
         if args[0] != "search" {
             return Err("invalid arguments; use --help".into());
@@ -57,6 +61,9 @@ fn main() -> ExitCode {
                     search_options.enum_method_checks = Some(PathBuf::from(value))
                 }
                 "--enum-sampling" => search_options.enum_sampling = value.parse()?,
+                "--repeated-move-checks" => {
+                    search_options.repeated_move_checks = Some(PathBuf::from(value))
+                }
                 "--package" => search_options.package = Some(value.clone()),
                 "--timeout-seconds" => {
                     timeout_seconds = value.parse().map_err(|_| "invalid timeout")?
@@ -96,16 +103,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn import_preview(args: &[String]) -> Result<(), String> {
-    let usage = "expected import-preview --archive RUN_DIRECTORY --crate PATH";
+fn import_preview(command: &str, args: &[String]) -> Result<(), String> {
+    let usage = format!("expected {command} --archive RUN_DIRECTORY --crate PATH");
     let [first, first_value, second, second_value] = args else {
-        return Err(usage.into());
+        return Err(usage);
     };
     let (archive, workspace) = match (first.as_str(), second.as_str()) {
         ("--archive", "--crate") => (first_value, second_value),
         ("--crate", "--archive") => (second_value, first_value),
-        _ => return Err(usage.into()),
+        _ => return Err(usage),
     };
+    if command == "import-patch" {
+        print!(
+            "{}",
+            preview_archive_patch(Path::new(archive), Path::new(workspace))?
+        );
+        return Ok(());
+    }
     let preview = preview_archive_import(Path::new(archive), Path::new(workspace))?;
     println!(
         "{}",

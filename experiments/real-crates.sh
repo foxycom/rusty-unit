@@ -13,7 +13,7 @@ if ! command -v jq >/dev/null; then
     printf 'The real-crate replay report requires jq.\n' >&2
     exit 2
 fi
-for release in quick-xml-0.42.0 time-0.3.55 humantime-2.4.0; do
+for release in quick-xml-0.42.0 time-0.3.55 humantime-2.4.0 gamie-0.14.0; do
     if [[ ! -f "$crates_dir/$release/Cargo.lock" ]]; then
         printf 'Expected the unpacked release with its lockfile at %s\n' "$crates_dir/$release" >&2
         exit 2
@@ -61,7 +61,7 @@ run() {
 
 verify_quick_xml_import() (
     local archive="$run_root/quick-xml" scratch workspace
-    local generated destination argument
+    local destination argument
     local replay=()
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/rusty-unit-import.XXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
@@ -71,11 +71,12 @@ verify_quick_xml_import() (
     "$target/debug/rusty-unit" import-preview --archive "$archive" --crate "$workspace" > "$scratch/preview.json"
     jq -e '(.modules | length > 0) and all(.modules[]; .existing_test_module == false)' \
         "$scratch/preview.json" > /dev/null
-    jq -j '.modules[] | .generated, "\u0000", .destination, "\u0000"' \
+    "$target/debug/rusty-unit" import-patch --archive "$archive" --crate "$workspace" > "$archive/import.patch"
+    git -C "$workspace" apply --check "$archive/import.patch"
+    git -C "$workspace" apply "$archive/import.patch"
+    jq -j '.modules[] | .destination, "\u0000"' \
         "$scratch/preview.json" > "$scratch/mappings"
-    while IFS= read -r -d '' generated && IFS= read -r -d '' destination; do
-        printf '\n' >> "$destination"
-        cat "$generated" >> "$destination"
+    while IFS= read -r -d '' destination; do
         cmp "$destination" "$archive/crate/${destination#"$workspace/"}"
     done < "$scratch/mappings"
     jq -j '.replay[] | ., "\u0000"' "$scratch/preview.json" > "$scratch/replay"
@@ -101,8 +102,9 @@ verify_quick_xml_import() (
 run quick-xml 0.42.0 48 4 --parser-corpus "$repo/experiments/quick-xml-expectations.json"
 run time 0.3.55 48 6 --enum-method-checks "$repo/experiments/time-enum-method-checks.json"
 run humantime 2.4.0 96 0 --parser-corpus "$repo/experiments/humantime-corpus.json"
+run gamie 0.14.0 2 2 --features tictactoe --repeated-move-checks "$repo/experiments/gamie-repeated-move-checks.json"
 verify_quick_xml_import
 jq -s --slurpfile imported "$run_root/import-replay.json" \
     '{schema_version: 2, runs: ., import_replay: $imported[0]}' \
-    "$run_root"/{quick-xml,time,humantime}/replay-report.json > "$run_root/replay-report.json"
+    "$run_root"/{quick-xml,time,humantime,gamie}/replay-report.json > "$run_root/replay-report.json"
 printf 'Combined report: %s/replay-report.json\n' "$run_root"

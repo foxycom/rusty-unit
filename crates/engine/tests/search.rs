@@ -273,6 +273,82 @@ pub fn bytes(input: &str) -> Result<Cow<'_, [u8]>, ()> { Ok(Cow::Borrowed(input.
 }
 
 #[test]
+fn repeated_move_checks_use_a_public_reexport_and_verify_the_exact_error() {
+    let fixture = Fixture::new(
+        r#"
+#![no_std]
+
+pub mod board {
+    pub use implementation::{Error, Game};
+    mod implementation {
+        pub enum Error { Occupied, Other }
+        pub struct Game { cells: [[bool; 3]; 3] }
+        impl Game {
+            pub fn new() -> Result<Self, core::convert::Infallible> {
+                Ok(Self { cells: [[false; 3]; 3] })
+            }
+            pub fn put(&mut self, row: usize, column: usize) -> Result<(), Error> {
+                let cell = &mut self.cells[row][column];
+                if *cell { return Err(Error::Occupied); }
+                *cell = true;
+                Ok(())
+            }
+        }
+    }
+}
+"#,
+    );
+    let corpus = fixture.0.join("moves.json");
+    let run = |name, row, expected| {
+        fs::write(
+            &corpus,
+            serde_json::to_vec(&serde_json::json!({
+                "constructor": "board::Game::new", "method": "board::Game::put",
+                "cases": [{"row": row, "column": 1, "error_variant": expected}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut config = fixture.config(name);
+        config.samples = 1;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::DynaMosa,
+            rusty_unit_engine::SearchOptions {
+                repeated_move_checks: Some(corpus.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let summary = run("right", 1, "Occupied").unwrap();
+    assert_eq!(summary.schema_version, 15);
+    assert_eq!(summary.archive.len(), 1);
+    assert_eq!(
+        summary.archive[0].call_sequence,
+        ["board::Game::new", "board::Game::put", "board::Game::put"]
+    );
+    assert_eq!(
+        summary.archive[0].expected_variant.as_deref(),
+        Some("Occupied")
+    );
+    let output = fixture.0.join("right");
+    let source = fs::read_to_string(output.join("generated-tests/src/lib.rs")).unwrap();
+    assert_eq!(source.matches("crate::board::Game::put").count(), 2);
+    assert!(source.contains("crate::board::Error::Occupied"));
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("rusty_tests::case_1 ... ok"));
+    let error = run("wrong", 1, "Other").unwrap_err();
+    assert!(error.contains("expected variant Other"), "{error}");
+    assert!(!fixture.0.join("wrong/archive-import.json").exists());
+    assert!(
+        run("invalid-position", 3, "Occupied")
+            .unwrap_err()
+            .contains("0..=2")
+    );
+    assert!(!fixture.0.join("invalid-position/evaluations.json").exists());
+}
+
+#[test]
 fn generic_encoder_round_trip_replays_and_produces_read_only_import_preview() {
     let source = r#"
 use std::borrow::Cow;
@@ -345,7 +421,20 @@ pub fn wrong(_: &str) -> Result<Cow<'_, str>, ()> { Ok(Cow::Borrowed("")) }
     assert_eq!(preview_json["modules"][0]["behavior_checks"], 1);
     assert_eq!(preview_json["modules"][0]["existing_test_module"], false);
     assert_eq!(preview_json["replay"][0], "cargo");
-    assert_eq!(fs::read_to_string(input).unwrap(), source);
+    assert_eq!(fs::read_to_string(&input).unwrap(), source);
+    let workspace = fixture.0.join("input");
+    let patch = rusty_unit_engine::preview_archive_patch(&archive, &workspace).unwrap();
+    assert!(patch.contains("+++ \"b/src/lib.rs\""));
+    assert!(patch.contains("+mod rusty_tests {"));
+    assert_eq!(fs::read_to_string(&input).unwrap(), source);
+    fs::write(&input, format!("{source}\n{generated}")).unwrap();
+    assert!(
+        rusty_unit_engine::preview_archive_patch(&archive, &workspace)
+            .err()
+            .unwrap()
+            .contains("existing rusty_tests module")
+    );
+    fs::write(&input, source).unwrap();
 
     let manifest = archive.join("archive-import.json");
     let mut invalid: serde_json::Value =
