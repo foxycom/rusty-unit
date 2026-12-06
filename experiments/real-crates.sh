@@ -26,7 +26,13 @@ printf 'Run directory: %s\n' "$run_root"
 run() {
     local name=$1 version=$2 samples=$3 expected_checks=$4
     shift 4
-    local source="$crates_dir/$name-$version" output="$run_root/$name"
+    run_release "$crates_dir/$name-$version" "$name" "$name" "$version" "$samples" "$expected_checks" "$@"
+}
+
+run_release() {
+    local source=$1 label=$2 name=$3 version=$4 samples=$5 expected_checks=$6
+    shift 6
+    local output="$run_root/$label"
 
     printf '%s %s: ' "$name" "$version"
     "$target/debug/rusty-unit" search --crate "$source" --output "$output" \
@@ -38,7 +44,7 @@ run() {
 
     # The import manifest is emitted only after the archive passed replay.
     jq -en --arg package "$name" --arg version "$version" --argjson budget "$samples" \
-        --argjson expected_checks "$expected_checks" \
+        --arg label "$label" --argjson expected_checks "$expected_checks" \
         --slurpfile summary "$output/summary.json" --slurpfile verified "$output/archive-import.json" \
         --slurpfile coverage "$output/coverage-by-function.json" '
       $summary[0] as $run | $verified[0] as $archive | $coverage[0] as $measured |
@@ -49,7 +55,7 @@ run() {
              ([$measured.functions[].total_blocks] | add) == $run.total_blocks and
              ([$archive.modules[] | (.behavior_checks + .coverage_only)[]] | sort)
                  == ([$run.archive[].id] | sort)) |
-      {package: $package, version: $version, toolchain: $archive.toolchain,
+      {run: $label, package: $package, version: $version, toolchain: $archive.toolchain,
        algorithm: $run.algorithm, enum_sampling: $measured.enum_sampling, seed: $run.seed,
        budget: $budget, exercised_targets: ([$run.candidates[].function] | unique),
        covered_blocks: $run.covered_blocks, total_blocks: $run.total_blocks,
@@ -59,18 +65,25 @@ run() {
     ' > "$output/replay-report.json"
 }
 
-verify_quick_xml_import() (
-    local archive="$run_root/quick-xml" scratch workspace
+verify_import() (
+    local label=$1 original=$2 report=$3
+    local archive="$run_root/$label" scratch workspace
     local destination argument
     local replay=()
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/rusty-unit-import.XXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
-    workspace="$scratch/quick-xml"
-    cp -R "$crates_dir/quick-xml-0.42.0" "$workspace"
+    workspace="$scratch/workspace"
+    cp -R "$original" "$workspace"
     workspace=$(cd "$workspace" && pwd -P)
     "$target/debug/rusty-unit" import-preview --archive "$archive" --crate "$workspace" > "$scratch/preview.json"
     jq -e '(.modules | length > 0) and all(.modules[]; .existing_test_module == false)' \
         "$scratch/preview.json" > /dev/null
+    if [[ "$label" == gamie-sequences ]]; then
+        jq -e --arg member "$workspace/gamie/" '
+          (.replay | index(["--package", "gamie"]) != null and index(["--features", "tictactoe"]) != null)
+          and all(.modules[]; .destination | startswith($member))
+        ' "$scratch/preview.json" > /dev/null
+    fi
     "$target/debug/rusty-unit" import-patch --archive "$archive" --crate "$workspace" > "$archive/import.patch"
     git -C "$workspace" apply --check "$archive/import.patch"
     git -C "$workspace" apply "$archive/import.patch"
@@ -95,16 +108,26 @@ verify_quick_xml_import() (
     }' "$archive/import-replay.stdout" | sort -n > "$scratch/replayed"
     jq -r '.archive[].id' "$archive/summary.json" | sort -n > "$scratch/expected"
     cmp "$scratch/expected" "$scratch/replayed"
-    cmp "$crates_dir/quick-xml-0.42.0/Cargo.lock" "$workspace/Cargo.lock"
-    jq '{package, version, replayed}' "$archive/replay-report.json" > "$run_root/import-replay.json"
+    cmp "$original/Cargo.lock" "$workspace/Cargo.lock"
+    jq '{package, version, replayed}' "$archive/replay-report.json" > "$run_root/$report"
 )
 
 run quick-xml 0.42.0 48 4 --parser-corpus "$repo/experiments/quick-xml-expectations.json"
 run time 0.3.55 48 6 --enum-method-checks "$repo/experiments/time-enum-method-checks.json"
 run humantime 2.4.0 96 0 --parser-corpus "$repo/experiments/humantime-corpus.json"
 run gamie 0.14.0 2 2 --features tictactoe --repeated-move-checks "$repo/experiments/gamie-repeated-move-checks.json"
-verify_quick_xml_import
+
+gamie_workspace="$run_root/gamie-workspace"
+mkdir "$gamie_workspace"
+cp -R "$crates_dir/gamie-0.14.0" "$gamie_workspace/gamie"
+cp "$crates_dir/gamie-0.14.0/Cargo.lock" "$gamie_workspace/Cargo.lock"
+printf '[workspace]\nmembers = ["gamie"]\nresolver = "3"\n' > "$gamie_workspace/Cargo.toml"
+run_release "$gamie_workspace" gamie-sequences gamie 0.14.0 9 9 --package gamie \
+    --features tictactoe --board-sequences "$repo/experiments/gamie-board-sequences.json"
+verify_import quick-xml "$crates_dir/quick-xml-0.42.0" import-replay.json
+verify_import gamie-sequences "$gamie_workspace" workspace-import-replay.json
 jq -s --slurpfile imported "$run_root/import-replay.json" \
-    '{schema_version: 2, runs: ., import_replay: $imported[0]}' \
-    "$run_root"/{quick-xml,time,humantime,gamie}/replay-report.json > "$run_root/replay-report.json"
+    --slurpfile workspace_imported "$run_root/workspace-import-replay.json" \
+    '{schema_version: 2, runs: ., import_replay: $imported[0], workspace_import_replay: $workspace_imported[0]}' \
+    "$run_root"/{quick-xml,time,humantime,gamie,gamie-sequences}/replay-report.json > "$run_root/replay-report.json"
 printf 'Combined report: %s/replay-report.json\n' "$run_root"

@@ -1,5 +1,6 @@
 //! Native batch search pipeline. No Java, database or rustc_private.
 
+mod board;
 mod crossover;
 mod dynamosa;
 mod evaluation;
@@ -22,7 +23,7 @@ use rusty_unit_core::generic::{self, GenericSignatures, ScalarArgument};
 use rusty_unit_core::mir_model::Analysis;
 use rusty_unit_core::report::{SKIP_REPORT_SCHEMA_VERSION, SkipReport, SkipScope, SkippedItem};
 use rusty_unit_core::test_case::{
-    Field, Output, RepeatedMove, ResultExpectation, Signature, Signatures, Statement,
+    BoardStep, Field, Output, RepeatedMove, ResultExpectation, Signature, Signatures, Statement,
     StructDefinition, Structs, TestCase, ValueType,
 };
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,7 @@ pub struct SearchOptions {
     pub parser_corpus: Option<PathBuf>,
     pub enum_method_checks: Option<PathBuf>,
     pub repeated_move_checks: Option<PathBuf>,
+    pub board_sequences: Option<PathBuf>,
     pub enum_sampling: EnumSampling,
     pub package: Option<String>,
 }
@@ -166,6 +168,8 @@ pub struct Candidate {
     pub expected_u8: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_variant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_steps: Option<Vec<BoardStep>>,
     pub source: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub call_sequence: Vec<String>,
@@ -189,6 +193,7 @@ impl Candidate {
             || self.expected_text.is_some()
             || self.round_trip_decoder.is_some()
             || self.has_enum_expectation()
+            || self.board_steps.is_some()
     }
 
     fn has_enum_expectation(&self) -> bool {
@@ -327,6 +332,22 @@ pub fn search_with_options(
         .repeated_move_checks
         .as_ref()
         .map(|path| read_json(path))
+        .transpose()?;
+    let board_plan: Option<board::BoardPlan> = options
+        .board_sequences
+        .as_ref()
+        .map(|path| read_json(path))
+        .transpose()?;
+    if board_plan.is_some()
+        && (repeated_moves.is_some()
+            || options.parser_corpus.is_some()
+            || options.enum_method_checks.is_some())
+    {
+        return Err("board sequences cannot be combined with other corpora".into());
+    }
+    let board_cases = board_plan
+        .as_ref()
+        .map(|plan| plan.generate(config.seed, config.samples))
         .transpose()?;
     if let Some(plan) = &repeated_moves {
         if options.parser_corpus.is_some() || options.enum_method_checks.is_some() {
@@ -968,12 +989,19 @@ pub fn search_with_options(
             });
         }
     }
-    if let Some(plan) = &repeated_moves {
+    let board_paths = if let Some(plan) = &board_plan {
+        Some(vec![&plan.constructor, &plan.put, &plan.get])
+    } else {
+        repeated_moves
+            .as_ref()
+            .map(|plan| vec![&plan.constructor, &plan.method])
+    };
+    if let Some(paths) = board_paths {
         let mut selected = Signatures::new();
-        for path in [&plan.constructor, &plan.method] {
+        for path in &paths {
             let signature = mir
                 .repeated_move_targets
-                .get(path)
+                .get(*path)
                 .ok_or_else(|| format!("unsupported repeated-move callable {path}"))?;
             if !bodies
                 .get(path.as_str())
@@ -981,31 +1009,49 @@ pub fn search_with_options(
             {
                 return Err(format!("repeated-move callable {path} lacks complete MIR"));
             }
-            selected.insert(path.clone(), signature.clone());
+            selected.insert((*path).clone(), signature.clone());
         }
-        for check in &plan.cases {
-            TestCase::from_repeated_move(
-                &plan.constructor,
-                &plan.method,
-                check.clone(),
-                &selected,
-            )?;
+        if let Some(plan) = &repeated_moves {
+            for check in &plan.cases {
+                TestCase::from_repeated_move(
+                    &plan.constructor,
+                    &plan.method,
+                    check.clone(),
+                    &selected,
+                )?;
+            }
+            write_json(&output.join("repeated-move-checks.json"), plan)?;
         }
-        let source = Path::new(&bodies[plan.method.as_str()].src_file_path)
+        if let Some((plan, cases)) = board_plan.as_ref().zip(board_cases.as_ref()) {
+            for steps in cases {
+                TestCase::from_board_sequence(
+                    &plan.constructor,
+                    &plan.put,
+                    &plan.get,
+                    steps.clone(),
+                    &selected,
+                )?;
+            }
+            write_json(&output.join("board-sequences.json"), plan)?;
+        }
+        let source = Path::new(&bodies[paths[1].as_str()].src_file_path)
             .canonicalize()
             .map_err(|error| error.to_string())?;
         functions = vec![Callable {
-            name: plan.method.clone(),
+            name: paths[1].clone(),
             source,
             layout: Vec::new(),
-            method_chain: vec![
-                plan.constructor.clone(),
-                plan.method.clone(),
-                plan.method.clone(),
-            ],
+            method_chain: if let Some(plan) = &repeated_moves {
+                vec![
+                    plan.constructor.clone(),
+                    plan.method.clone(),
+                    plan.method.clone(),
+                ]
+            } else {
+                paths.into_iter().cloned().collect()
+            },
         }];
         signatures = selected;
-        write_json(&output.join("repeated-move-checks.json"), plan)?;
     }
     skipped_items.retain(|item| {
         if item.scope != SkipScope::Api {
@@ -1277,10 +1323,14 @@ pub fn search_with_options(
         let repeated_check = repeated_moves
             .as_ref()
             .map(|plan| (&plan.constructor, &plan.method, &plan.cases[visit]));
+        let board_case = board_plan
+            .as_ref()
+            .zip(board_cases.as_ref().map(|cases| &cases[visit]));
         let enum_pass = &mut enum_passes[target_index];
         let can_edit = string_argument.is_none()
             && enum_check.is_none()
             && repeated_check.is_none()
+            && board_case.is_none()
             && !enum_pass
                 .as_ref()
                 .is_some_and(seeding::EnumPass::has_remaining);
@@ -1333,9 +1383,23 @@ pub fn search_with_options(
         } else {
             None
         };
-        let (program, arguments, parent_id) = if let Some((constructor, method, check)) =
-            repeated_check
-        {
+        let (program, arguments, parent_id) = if let Some((plan, steps)) = board_case {
+            let program = TestCase::from_board_sequence(
+                &plan.constructor,
+                &plan.put,
+                &plan.get,
+                steps.clone(),
+                &signatures,
+            )?;
+            let inputs = steps
+                .iter()
+                .flat_map(|step| {
+                    let (row, column) = step.position();
+                    [i32::from(row), i32::from(column)]
+                })
+                .collect();
+            (program, inputs, None)
+        } else if let Some((constructor, method, check)) = repeated_check {
             let program =
                 TestCase::from_repeated_move(constructor, method, check.clone(), &signatures)?;
             (
@@ -1474,7 +1538,9 @@ pub fn search_with_options(
             Some(seeding::ParserExpectation::RoundTrip { round_trip }) => Some(round_trip.clone()),
             _ => None,
         };
-        let call_sequence = if let Some(decoder) = &round_trip_decoder {
+        let call_sequence = if let Some((plan, steps)) = board_case {
+            plan.call_sequence(steps)
+        } else if let Some(decoder) = &round_trip_decoder {
             vec![target.name.clone(), decoder.clone()]
         } else if donor_id.is_some()
             || callable_seed.is_some()
@@ -1513,6 +1579,7 @@ pub fn search_with_options(
             round_trip_decoder,
             expected_u8,
             expected_variant,
+            board_steps: board_case.map(|(_, steps)| steps.clone()),
             source: target
                 .source
                 .strip_prefix(&work)
@@ -1580,6 +1647,13 @@ pub fn search_with_options(
     for (candidate, case) in candidates.iter().zip(&evaluations.cases) {
         if candidate.has_expectation() {
             if case.outcome != evaluation::CaseOutcome::Passed {
+                if candidate.board_steps.is_some() {
+                    return Err(format!(
+                        "board sequence case_{} did not pass; inspect {}",
+                        candidate.id,
+                        output.join("evaluations.json").display()
+                    ));
+                }
                 if let Some(expected) = candidate.expected_u8 {
                     return Err(format!(
                         "enum method check for {} did not pass (expected {expected}_u8, case_{}); inspect {}",
@@ -1733,6 +1807,8 @@ impl ProgramCatalogs<'_> {
                             signature.output,
                             Output::MoveConstructor { .. } | Output::MoveMethod { .. }
                         ))
+                    && (schema_version >= 16
+                        || !matches!(signature.output, Output::BoardRead { .. }))
                     && (schema_version >= 13
                         || !matches!(
                             signature.output,

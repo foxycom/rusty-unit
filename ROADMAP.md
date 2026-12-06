@@ -52,29 +52,29 @@ replayable test, not just another signature that can be analyzed.
 
 ### More useful stateful tests
 
-The Gamie example demonstrates a supplied sequence of calls on the same
-mutable game state. RustyUnit generates and verifies the test from that
-scenario, but does not yet discover such sequences or their expected outcomes
-on its own. The next step is broader generation of short, valid call sequences
-that can pass results forward and explore meaningful state changes. Explicit
-properties and supplied expectations remain distinct from coverage-only tests.
+The [Gamie board plan](experiments/gamie-board-sequences.json) now generates
+short read/write sequences on one mutable game. The seed varies the positions
+and read order; the plan supplies the expected occupancy. The next step is
+to compose broader sequences with multiple state changes and pass return
+values between calls. Explicit properties and supplied expectations remain
+distinct from coverage-only tests.
 
 ### Easier adoption of generated suites
 
 The current import preview maps archived modules to source files, and patch
 export produces a reviewable diff without changing the destination. The
-Quick-XML reference run already confirms the full path from generation to
-application and replay in a fresh copy. The next stage is to verify the same
-workflow across more package layouts and feature combinations and make
+Quick-XML reference run confirms the full path from generation to application
+and replay in a fresh copy. A Gamie run confirms the same workflow for a
+selected Cargo workspace member with the `tictactoe` feature enabled. The
+next stage is to verify more package layouts and feature combinations and make
 conflicts and replay settings easier to understand.
 
 ## Reference runs
 
 The [release runner](experiments/real-crates.sh) uses fixed releases, seed 42
 and DynaMOSA. It reports coverage over selected function bodies, not over
-entire libraries. The most recent verified reference run archived 67 passing
-tests; all seven Quick-XML tests also passed following patch import into a
-fresh copy.
+entire libraries. The latest reference runs also verify patch import
+and replay in fresh copies of standalone Quick-XML and the Gamie workspace.
 
 | Release | Candidates | Block coverage | Archive replay | Behavior checked |
 | --- | ---: | ---: | ---: | --- |
@@ -82,6 +82,7 @@ fresh copy.
 | Time 0.3.55 | 48 | 41/56 | 30 passed | [February lengths and month and weekday transitions](experiments/time-enum-method-checks.json) |
 | Humantime 2.4.0 | 96 | 171/179 | 28 passed | [Parser coverage only](experiments/humantime-corpus.json) in this run; [explicit parser expectations](experiments/humantime-expectations.json) were verified separately |
 | Gamie 0.14.0, Tic-Tac-Toe | 2 | 16/19 | 2 passed | [A legal first move and rejection of a repeated move on the same square](experiments/gamie-repeated-move-checks.json) |
+| Gamie 0.14.0, workspace member with Tic-Tac-Toe | 9 | 18/22 | 9 passed | [Generated position and read-order variations with explicit occupancy checks](experiments/gamie-board-sequences.json) |
 
 The [enum sampling comparison](experiments/compare-enum-sampling.sh) illustrates
 why the reports retain the seed, budget and selected functions. For Time at

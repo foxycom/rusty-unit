@@ -1,0 +1,9 @@
+{
+  "constructor": "tictactoe::Game::new",
+  "put": "tictactoe::Game::put",
+  "get": "tictactoe::Game::get",
+  "expect": {
+    "untouched_occupied": false,
+    "played_occupied": true
+  }
+}

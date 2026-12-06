@@ -447,7 +447,7 @@ fn unit_enum_at(tcx: TyCtxt<'_>, id: DefId, path: String) -> Option<UnitEnum> {
     Some(UnitEnum { path, variants })
 }
 
-/// Public inherent methods for the bounded repeated-position test protocol.
+/// Public inherent methods for the bounded board test protocols.
 pub(crate) fn repeated_move_target(
     tcx: TyCtxt<'_>,
     item: &ImplItem<'_>,
@@ -480,19 +480,19 @@ pub(crate) fn repeated_move_target(
     let TyKind::Adt(result, args) = sig.output().kind() else {
         return None;
     };
-    if sig.abi() != rustc_abi::ExternAbi::Rust
-        || sig.c_variadic()
-        || !tcx.is_diagnostic_item(rustc_span::sym::Result, result.did())
-    {
+    if sig.abi() != rustc_abi::ExternAbi::Rust || sig.c_variadic() {
         return None;
     }
+    let is_result = tcx.is_diagnostic_item(rustc_span::sym::Result, result.did());
+    let is_option = tcx.is_diagnostic_item(rustc_span::sym::Option, result.did());
     let owner_path = callable_type_path(tcx, owner_def.did())?;
     let has_self = matches!(
         tcx.associated_item(id).kind,
         ty::AssocKind::Fn { has_self: true, .. }
     );
     let output = match sig.inputs() {
-        [] if !has_self
+        [] if is_result
+            && !has_self
             && args.type_at(0) == owner
             && (args.type_at(1).is_never()
                 || matches!(args.type_at(1).kind(), TyKind::Adt(error, error_args)
@@ -503,7 +503,8 @@ pub(crate) fn repeated_move_target(
             }
         }
         [receiver, row, column]
-            if has_self
+            if is_result
+                && has_self
                 && *row == tcx.types.usize
                 && *column == tcx.types.usize
                 && args.type_at(0).is_unit()
@@ -520,6 +521,26 @@ pub(crate) fn repeated_move_target(
             Output::MoveMethod {
                 owner: owner_path.clone(),
                 error,
+            }
+        }
+        [receiver, row, column]
+            if is_option
+                && has_self
+                && *row == tcx.types.usize
+                && *column == tcx.types.usize
+                && matches!(receiver.kind(), TyKind::Ref(_, inner, mutability)
+                    if *inner == owner && !mutability.is_mut()) =>
+        {
+            let TyKind::Adt(player, player_args) = args.type_at(0).kind() else {
+                return None;
+            };
+            if !player_args.is_empty()
+                || unit_enum_at(tcx, player.did(), callable_type_path(tcx, player.did())?).is_none()
+            {
+                return None;
+            }
+            Output::BoardRead {
+                owner: owner_path.clone(),
             }
         }
         _ => return None,

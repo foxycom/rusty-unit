@@ -198,6 +198,26 @@ the types and public paths, including direct public re-exports from hidden
 child modules. Coordinates and expectations come from the corpus, not MIR;
 this is not general synthesis of stateful traces or input preconditions.
 
+### Generated board sequences
+
+`--board-sequences PATH` selects compiler-checked constructor, write and
+read methods on one owner; it is separate from the repeated-move and parser
+corpora. The read is a public inherent method with `(&self, usize, usize)`
+arguments and a standard `Option` of a local fieldless enum as its result.
+
+The [Gamie plan](../../experiments/gamie-board-sequences.json) supplies the
+expected occupancy for an untouched and a played field. RustyUnit varies
+the field and read order using the seed. A sequence reads a field before
+and after a successful move and can also check an untouched neighbor,
+using the same game object throughout. The first nine candidates use
+different positions. Up to 27 candidates cover the three orders for every
+position on a 3×3 board. Pass a matching `--samples` budget (1–27).
+
+IR v16 records each ordered write and read, the coordinates and the supplied
+occupancy expectations. These checks are never inferred from observed return
+values. They are retained for uninstrumented replay even if two sequences
+cover the same blocks. A failed board check prevents a verified archive.
+
 ### Constant seeding
 
 `--algorithm constant-seeding` requests MIR schema 2 to read resolved `i32`
@@ -328,6 +348,8 @@ graphs remain outside dynamic activation.
 - `enum-method-checks.json`: exact user-supplied enum-method checks when opted in.
 - `repeated-move-checks.json`: verified constructor, method, and checked positions
   for the standalone repeated-move corpus.
+- `board-sequences.json`: selected board methods and the supplied occupancy
+  expectations. The generated order and positions are in `test-cases.json`.
 - `skipped.json` (schema 1): sorted, deduplicated diagnostics from the driver
   and engine. Each item records a scope (`api`, `instantiation`, or
   `method_sequence`), stage, kind, path, and human-readable reason.

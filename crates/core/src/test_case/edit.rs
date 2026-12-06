@@ -125,6 +125,7 @@ impl Statement {
             | Self::AssociatedCall { function, .. } => Some(Cow::Borrowed(function)),
             Self::AssertTextRoundTrip { encode, .. } => Some(Cow::Borrowed(encode)),
             Self::AssertRepeatedMove { method, .. } => Some(Cow::Borrowed(method)),
+            Self::AssertBoardSequence { put, .. } => Some(Cow::Borrowed(put)),
             Self::GenericAssociatedCall {
                 owner, function, ..
             } => Some(Cow::Owned(owner.method_path(function))),
@@ -150,6 +151,7 @@ impl Statement {
             | Self::AssertText { .. }
             | Self::AssertTextRoundTrip { .. }
             | Self::AssertRepeatedMove { .. }
+            | Self::AssertBoardSequence { .. }
             | Self::AssertU8 { .. }
             | Self::AssertEnum { .. } => None,
         }
@@ -186,6 +188,7 @@ impl Statement {
             | Self::Literal { .. }
             | Self::EnumVariant { .. }
             | Self::AssertRepeatedMove { .. }
+            | Self::AssertBoardSequence { .. }
             | Self::StringLiteral { .. } => false,
         }
     }
@@ -243,7 +246,10 @@ impl Statement {
                     shift(id)?;
                 }
             }
-            Self::BeginScope | Self::EndScope | Self::AssertRepeatedMove { .. } => {}
+            Self::BeginScope
+            | Self::EndScope
+            | Self::AssertRepeatedMove { .. }
+            | Self::AssertBoardSequence { .. } => {}
         }
         Some(())
     }

@@ -273,6 +273,93 @@ pub fn bytes(input: &str) -> Result<Cow<'_, [u8]>, ()> { Ok(Cow::Borrowed(input.
 }
 
 #[test]
+fn board_sequence_search_varies_positions_and_call_order_without_inventing_expectations() {
+    let fixture = Fixture::new(
+        r#"
+pub enum Player { First }
+pub enum Error { Occupied }
+pub struct Board { cells: [[bool; 3]; 3] }
+impl Board {
+    pub fn new() -> Result<Self, core::convert::Infallible> {
+        Ok(Self { cells: [[false; 3]; 3] })
+    }
+    pub fn put(&mut self, row: usize, column: usize) -> Result<(), Error> {
+        if self.cells[row][column] { return Err(Error::Occupied); }
+        self.cells[row][column] = true;
+        Ok(())
+    }
+    pub fn get(&self, row: usize, column: usize) -> Option<Player> {
+        self.cells[row][column].then_some(Player::First)
+    }
+}
+"#,
+    );
+    let corpus = fixture.0.join("board.json");
+    let run = |name, played_occupied| {
+        fs::write(
+            &corpus,
+            serde_json::to_vec(&serde_json::json!({
+                "constructor": "Board::new", "put": "Board::put", "get": "Board::get",
+                "expect": {"untouched_occupied": false, "played_occupied": played_occupied}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut config = fixture.config(name);
+        config.samples = 9;
+        rusty_unit_engine::search_with_options(
+            config,
+            rusty_unit_engine::Algorithm::DynaMosa,
+            rusty_unit_engine::SearchOptions {
+                board_sequences: Some(corpus.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let result = run("board", true).unwrap();
+    let repeat = run("repeat-board", true).unwrap();
+    assert_eq!(result.schema_version, 16);
+    assert_eq!(result.candidates, repeat.candidates);
+    assert_eq!(result.archive, result.candidates);
+    let mut positions = std::collections::BTreeSet::new();
+    let mut orders = std::collections::BTreeSet::new();
+    for candidate in &result.archive {
+        use rusty_unit_core::test_case::BoardStep;
+        let steps = candidate.board_steps.as_ref().unwrap();
+        let position = steps
+            .iter()
+            .find_map(|step| match *step {
+                BoardStep::Put { row, column } => Some((row, column)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            steps[0],
+            BoardStep::Read {
+                row: position.0,
+                column: position.1,
+                occupied: false
+            }
+        );
+        assert!(steps.contains(&BoardStep::Read {
+            row: position.0,
+            column: position.1,
+            occupied: true
+        }));
+        positions.insert(position);
+        orders.insert(&candidate.call_sequence);
+    }
+    assert_eq!(positions.len(), 9);
+    assert_eq!(orders.len(), 3);
+    let output = fixture.0.join("board");
+    let replay = fs::read_to_string(output.join("verification.stdout")).unwrap();
+    assert!(replay.contains("9 passed; 0 failed"));
+    let error = run("wrong-board", false).unwrap_err();
+    assert!(error.contains("board sequence case_"), "{error}");
+    assert!(!fixture.0.join("wrong-board/archive-import.json").exists());
+}
+
+#[test]
 fn repeated_move_checks_use_a_public_reexport_and_verify_the_exact_error() {
     let fixture = Fixture::new(
         r#"

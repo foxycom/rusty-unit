@@ -117,6 +117,9 @@ pub enum Output {
         owner: String,
         error: UnitEnum,
     },
+    BoardRead {
+        owner: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +143,21 @@ pub struct RepeatedMove {
     pub row: u8,
     pub column: u8,
     pub error_variant: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardStep {
+    Put { row: u8, column: u8 },
+    Read { row: u8, column: u8, occupied: bool },
+}
+
+impl BoardStep {
+    pub fn position(&self) -> (u8, u8) {
+        match *self {
+            Self::Put { row, column } | Self::Read { row, column, .. } => (row, column),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +210,12 @@ pub enum Statement {
         constructor: String,
         method: String,
         check: RepeatedMove,
+    },
+    AssertBoardSequence {
+        constructor: String,
+        put: String,
+        get: String,
+        steps: Vec<BoardStep>,
     },
     AssertU8 {
         function: String,
@@ -249,6 +273,26 @@ enum EnumAssertion<'a> {
 }
 
 impl TestCase {
+    pub fn from_board_sequence(
+        constructor: &str,
+        put: &str,
+        get: &str,
+        steps: Vec<BoardStep>,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
+        let program = Self {
+            schema_version: 16,
+            statements: vec![Statement::AssertBoardSequence {
+                constructor: constructor.into(),
+                put: put.into(),
+                get: get.into(),
+                steps,
+            }],
+        };
+        program.validate(signatures)?;
+        Ok(program)
+    }
+
     pub fn from_repeated_move(
         constructor: &str,
         method: &str,
@@ -660,7 +704,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=15) {
+        if !matches!(self.schema_version, 1..=16) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -783,6 +827,67 @@ impl TestCase {
                         signature.output == Output::ResultCowStr && signature.parameters == [ValueType::Str]
                     }).ok_or_else(|| format!("statement {index}: {function} must accept a string and return Result<Cow<str>, _>"))?;
                     self.check_arguments(&mut ownership, signature, &[*argument], structs, index)?;
+                    None
+                }
+                Statement::AssertBoardSequence {
+                    constructor,
+                    put,
+                    get,
+                    steps,
+                } => {
+                    if self.schema_version < 16
+                        || [constructor, put, get].iter().any(|path| !valid_path(path))
+                    {
+                        return Err(
+                            "board sequences require IR v16 and valid callable paths".into()
+                        );
+                    }
+                    let Some(Signature {
+                        parameters,
+                        output: Output::MoveConstructor { owner },
+                    }) = signatures.get(constructor)
+                    else {
+                        return Err("unsupported board constructor".into());
+                    };
+                    let Some(Signature {
+                        parameters: put_params,
+                        output: Output::MoveMethod { owner: writer, .. },
+                    }) = signatures.get(put)
+                    else {
+                        return Err("unsupported board write method".into());
+                    };
+                    let Some(Signature {
+                        parameters: get_params,
+                        output: Output::BoardRead { owner: reader },
+                    }) = signatures.get(get)
+                    else {
+                        return Err("unsupported board read method".into());
+                    };
+                    if owner != writer
+                        || owner != reader
+                        || !parameters.is_empty()
+                        || !put_params.is_empty()
+                        || !get_params.is_empty()
+                    {
+                        return Err("board constructor and methods do not share an owner".into());
+                    }
+                    if !(2..=4).contains(&steps.len())
+                        || steps
+                            .iter()
+                            .filter(|step| matches!(step, BoardStep::Put { .. }))
+                            .count()
+                            != 1
+                    {
+                        return Err(
+                            "board sequences require one write and one to three reads".into()
+                        );
+                    }
+                    if steps.iter().any(|step| {
+                        let (row, column) = step.position();
+                        row > 2 || column > 2
+                    }) {
+                        return Err("board coordinates must be within 0..=2".into());
+                    }
                     None
                 }
                 Statement::AssertRepeatedMove {
@@ -1102,7 +1207,7 @@ impl TestCase {
         }
         if matches!(
             signature.output,
-            Output::MoveConstructor { .. } | Output::MoveMethod { .. }
+            Output::MoveConstructor { .. } | Output::MoveMethod { .. } | Output::BoardRead { .. }
         ) {
             return Err("repeated-move calls are only supported inside their scenario".into());
         }
@@ -1271,6 +1376,26 @@ impl TestCase {
                         "assert_eq!(crate::{function}(value_{}).ok().as_deref(), ::core::option::Option::Some({expected:?}), \"{function}: unexpected text result\");\n",
                         argument.0
                     ));
+                }
+                Statement::AssertBoardSequence {
+                    constructor,
+                    put,
+                    get,
+                    steps,
+                } => {
+                    text.push_str(&format!("{{\nlet mut game = crate::{constructor}().ok().expect(\"game constructor must succeed\");\n"));
+                    for step in steps {
+                        let (row, column) = step.position();
+                        match step {
+                            BoardStep::Put { .. } => text.push_str(&format!(
+                                "assert!(crate::{put}(&mut game, {row}_usize, {column}_usize).is_ok(), \"board move must succeed\");\n"
+                            )),
+                            BoardStep::Read { occupied, .. } => text.push_str(&format!(
+                                "assert_eq!(crate::{get}(&game, {row}_usize, {column}_usize).is_some(), {occupied}, \"unexpected board occupancy\");\n"
+                            )),
+                        }
+                    }
+                    text.push_str("}\n");
                 }
                 Statement::AssertRepeatedMove {
                     constructor,

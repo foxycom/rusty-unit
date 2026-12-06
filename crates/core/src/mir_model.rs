@@ -36,7 +36,7 @@ pub struct Analysis {
     /// Public inherent methods with a local unit-enum receiver and a checkable result.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub enum_method_targets: Signatures,
-    /// Constructors and methods for explicitly configured repeated-move scenarios.
+    /// Constructors and methods for explicitly configured board scenarios.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repeated_move_targets: Signatures,
 }

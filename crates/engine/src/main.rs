@@ -13,7 +13,7 @@ fn main() -> ExitCode {
             "rusty-unit search --crate PATH --output NEW_DIRECTORY [--package NAME] [--driver PATH] [--seed N] [--samples N] [--timeout-seconds N] [--features LIST] [--no-default-features] [--parser-corpus PATH] [--enum-method-checks PATH] [--enum-sampling distinct|random] [--algorithm random-search|constant-seeding|callable-seeding|crossover|fixed-target-selection|dynamosa|scalar-mutation|structural-mutation]\nrusty-unit import-preview --archive RUN_DIRECTORY --crate PATH\n\nDefault algorithm: random-search. The default enum policy tries each variant before repeating.\nScope: select one library from a standalone package or workspace root. Supports cached registry dependencies and local paths inside that root.\nSources are copied, never modified in place. Generated tests have no inferred assertions."
         );
         println!(
-            "rusty-unit import-patch --archive RUN_DIRECTORY --crate PATH\nUse --repeated-move-checks PATH with search for a standalone board scenario corpus."
+            "rusty-unit import-patch --archive RUN_DIRECTORY --crate PATH\nUse --repeated-move-checks PATH for explicit checks or --board-sequences PATH for bounded stateful generation."
         );
         return ExitCode::SUCCESS;
     }
@@ -64,6 +64,7 @@ fn main() -> ExitCode {
                 "--repeated-move-checks" => {
                     search_options.repeated_move_checks = Some(PathBuf::from(value))
                 }
+                "--board-sequences" => search_options.board_sequences = Some(PathBuf::from(value)),
                 "--package" => search_options.package = Some(value.clone()),
                 "--timeout-seconds" => {
                     timeout_seconds = value.parse().map_err(|_| "invalid timeout")?
