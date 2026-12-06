@@ -2,6 +2,9 @@
 /target/
 /compiler/driver/target/
 
+# Local coding workflow notes.
+/AGENT-WORKFLOW.local.md
+
 # Private thesis documents, including their historical locations.
 /publishing/
 /latex/
