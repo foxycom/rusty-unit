@@ -218,6 +218,15 @@ occupancy expectations. These checks are never inferred from observed return
 values. They are retained for uninstrumented replay even if two sequences
 cover the same blocks. A failed board check prevents a verified archive.
 
+The [two-move plan](../../experiments/gamie-turn-cycle.json) also names a
+`next_player` method and supplies explicit turn-cycle expectations. The
+driver checks that it returns the same fieldless enum that the read method
+returns inside `Option`. IR v17 binds the player before each move and checks
+that both fields retain their respective players. It also checks the configured
+player alternation and whose turn follows the second move. These comparisons
+use enum variant identity and do not require `Copy`, `Debug`, or
+`PartialEq`. The two-move budget is 1–72 distinct ordered pairs of cells.
+
 ### Constant seeding
 
 `--algorithm constant-seeding` requests MIR schema 2 to read resolved `i32`

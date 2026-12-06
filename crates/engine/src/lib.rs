@@ -990,7 +990,12 @@ pub fn search_with_options(
         }
     }
     let board_paths = if let Some(plan) = &board_plan {
-        Some(vec![&plan.constructor, &plan.put, &plan.get])
+        Some(
+            [&plan.constructor, &plan.put, &plan.get]
+                .into_iter()
+                .chain(&plan.next_player)
+                .collect::<Vec<_>>(),
+        )
     } else {
         repeated_moves
             .as_ref()
@@ -1024,10 +1029,11 @@ pub fn search_with_options(
         }
         if let Some((plan, cases)) = board_plan.as_ref().zip(board_cases.as_ref()) {
             for steps in cases {
-                TestCase::from_board_sequence(
+                TestCase::from_board_sequence_with_players(
                     &plan.constructor,
                     &plan.put,
                     &plan.get,
+                    plan.next_player.as_deref(),
                     steps.clone(),
                     &selected,
                 )?;
@@ -1384,19 +1390,18 @@ pub fn search_with_options(
             None
         };
         let (program, arguments, parent_id) = if let Some((plan, steps)) = board_case {
-            let program = TestCase::from_board_sequence(
+            let program = TestCase::from_board_sequence_with_players(
                 &plan.constructor,
                 &plan.put,
                 &plan.get,
+                plan.next_player.as_deref(),
                 steps.clone(),
                 &signatures,
             )?;
             let inputs = steps
                 .iter()
-                .flat_map(|step| {
-                    let (row, column) = step.position();
-                    [i32::from(row), i32::from(column)]
-                })
+                .filter_map(BoardStep::position)
+                .flat_map(|(row, column)| [i32::from(row), i32::from(column)])
                 .collect();
             (program, inputs, None)
         } else if let Some((constructor, method, check)) = repeated_check {
@@ -1809,6 +1814,8 @@ impl ProgramCatalogs<'_> {
                         ))
                     && (schema_version >= 16
                         || !matches!(signature.output, Output::BoardRead { .. }))
+                    && (schema_version >= 17
+                        || !matches!(signature.output, Output::BoardPlayer { .. }))
                     && (schema_version >= 13
                         || !matches!(
                             signature.output,

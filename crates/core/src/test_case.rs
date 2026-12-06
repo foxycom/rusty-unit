@@ -119,6 +119,12 @@ pub enum Output {
     },
     BoardRead {
         owner: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<UnitEnum>,
+    },
+    BoardPlayer {
+        owner: String,
+        player: UnitEnum,
     },
 }
 
@@ -148,14 +154,40 @@ pub struct RepeatedMove {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BoardStep {
-    Put { row: u8, column: u8 },
-    Read { row: u8, column: u8, occupied: bool },
+    Put {
+        row: u8,
+        column: u8,
+    },
+    Read {
+        row: u8,
+        column: u8,
+        occupied: bool,
+    },
+    CapturePlayer {
+        bind: ValueId,
+    },
+    ReadPlayer {
+        row: u8,
+        column: u8,
+        player: ValueId,
+    },
+    CheckPlayers {
+        first: ValueId,
+        second: ValueId,
+        different: bool,
+    },
+    CheckTurn {
+        player: ValueId,
+    },
 }
 
 impl BoardStep {
-    pub fn position(&self) -> (u8, u8) {
+    pub fn position(&self) -> Option<(u8, u8)> {
         match *self {
-            Self::Put { row, column } | Self::Read { row, column, .. } => (row, column),
+            Self::Put { row, column }
+            | Self::Read { row, column, .. }
+            | Self::ReadPlayer { row, column, .. } => Some((row, column)),
+            _ => None,
         }
     }
 }
@@ -215,6 +247,8 @@ pub enum Statement {
         constructor: String,
         put: String,
         get: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_player: Option<String>,
         steps: Vec<BoardStep>,
     },
     AssertU8 {
@@ -280,12 +314,24 @@ impl TestCase {
         steps: Vec<BoardStep>,
         signatures: &Signatures,
     ) -> Result<Self, String> {
+        Self::from_board_sequence_with_players(constructor, put, get, None, steps, signatures)
+    }
+
+    pub fn from_board_sequence_with_players(
+        constructor: &str,
+        put: &str,
+        get: &str,
+        next_player: Option<&str>,
+        steps: Vec<BoardStep>,
+        signatures: &Signatures,
+    ) -> Result<Self, String> {
         let program = Self {
-            schema_version: 16,
+            schema_version: if next_player.is_some() { 17 } else { 16 },
             statements: vec![Statement::AssertBoardSequence {
                 constructor: constructor.into(),
                 put: put.into(),
                 get: get.into(),
+                next_player: next_player.map(str::to_owned),
                 steps,
             }],
         };
@@ -704,7 +750,7 @@ impl TestCase {
         methods: &MethodSignatures,
         generics: &GenericSignatures,
     ) -> Result<(), String> {
-        if !matches!(self.schema_version, 1..=16) {
+        if !matches!(self.schema_version, 1..=17) {
             return Err("unsupported test-case schema version".into());
         }
         if self.statements.is_empty() || self.statements.len() > 10001 {
@@ -833,6 +879,7 @@ impl TestCase {
                     constructor,
                     put,
                     get,
+                    next_player,
                     steps,
                 } => {
                     if self.schema_version < 16
@@ -858,7 +905,11 @@ impl TestCase {
                     };
                     let Some(Signature {
                         parameters: get_params,
-                        output: Output::BoardRead { owner: reader },
+                        output:
+                            Output::BoardRead {
+                                owner: reader,
+                                player: read_player,
+                            },
                     }) = signatures.get(get)
                     else {
                         return Err("unsupported board read method".into());
@@ -871,23 +922,32 @@ impl TestCase {
                     {
                         return Err("board constructor and methods do not share an owner".into());
                     }
-                    if !(2..=4).contains(&steps.len())
-                        || steps
-                            .iter()
-                            .filter(|step| matches!(step, BoardStep::Put { .. }))
-                            .count()
-                            != 1
-                    {
-                        return Err(
-                            "board sequences require one write and one to three reads".into()
-                        );
+                    if let Some(next_player) = next_player {
+                        if self.schema_version < 17 || !valid_path(next_player) {
+                            return Err(
+                                "board player bindings require IR v17 and a valid method path"
+                                    .into(),
+                            );
+                        }
+                        let Some(Signature {
+                            parameters,
+                            output:
+                                Output::BoardPlayer {
+                                    owner: player_owner,
+                                    player,
+                                },
+                        }) = signatures.get(next_player)
+                        else {
+                            return Err("unsupported next-player method".into());
+                        };
+                        if owner != player_owner
+                            || !parameters.is_empty()
+                            || read_player.as_ref() != Some(player)
+                        {
+                            return Err("board read and next-player methods must use the same player enum and owner".into());
+                        }
                     }
-                    if steps.iter().any(|step| {
-                        let (row, column) = step.position();
-                        row > 2 || column > 2
-                    }) {
-                        return Err("board coordinates must be within 0..=2".into());
-                    }
+                    validate_board_steps(steps, next_player.is_some())?;
                     None
                 }
                 Statement::AssertRepeatedMove {
@@ -1207,7 +1267,10 @@ impl TestCase {
         }
         if matches!(
             signature.output,
-            Output::MoveConstructor { .. } | Output::MoveMethod { .. } | Output::BoardRead { .. }
+            Output::MoveConstructor { .. }
+                | Output::MoveMethod { .. }
+                | Output::BoardRead { .. }
+                | Output::BoardPlayer { .. }
         ) {
             return Err("repeated-move calls are only supported inside their scenario".into());
         }
@@ -1381,17 +1444,29 @@ impl TestCase {
                     constructor,
                     put,
                     get,
+                    next_player,
                     steps,
                 } => {
                     text.push_str(&format!("{{\nlet mut game = crate::{constructor}().ok().expect(\"game constructor must succeed\");\n"));
                     for step in steps {
-                        let (row, column) = step.position();
                         match step {
-                            BoardStep::Put { .. } => text.push_str(&format!(
+                            BoardStep::Put { row, column } => text.push_str(&format!(
                                 "assert!(crate::{put}(&mut game, {row}_usize, {column}_usize).is_ok(), \"board move must succeed\");\n"
                             )),
-                            BoardStep::Read { occupied, .. } => text.push_str(&format!(
+                            BoardStep::Read { row, column, occupied } => text.push_str(&format!(
                                 "assert_eq!(crate::{get}(&game, {row}_usize, {column}_usize).is_some(), {occupied}, \"unexpected board occupancy\");\n"
+                            )),
+                            BoardStep::CapturePlayer { bind } => text.push_str(&format!(
+                                "let board_player_{} = crate::{}(&game);\n", bind.0, next_player.as_deref().unwrap()
+                            )),
+                            BoardStep::ReadPlayer { row, column, player } => text.push_str(&format!(
+                                "assert!(crate::{get}(&game, {row}_usize, {column}_usize).is_some_and(|played| ::core::mem::discriminant(&played) == ::core::mem::discriminant(&board_player_{})), \"unexpected player on board\");\n", player.0
+                            )),
+                            BoardStep::CheckPlayers { first, second, different } => text.push_str(&format!(
+                                "assert_eq!(::core::mem::discriminant(&board_player_{}) != ::core::mem::discriminant(&board_player_{}), {different}, \"unexpected player alternation\");\n", first.0, second.0
+                            )),
+                            BoardStep::CheckTurn { player } => text.push_str(&format!(
+                                "assert!(::core::mem::discriminant(&crate::{}(&game)) == ::core::mem::discriminant(&board_player_{}), \"unexpected next player\");\n", next_player.as_deref().unwrap(), player.0
                             )),
                         }
                     }
@@ -1592,6 +1667,74 @@ fn check_fields(
         ownership.take(field.value, &expected.ty, structs, index)?;
     }
     Ok(())
+}
+
+fn validate_board_steps(steps: &[BoardStep], with_players: bool) -> Result<(), String> {
+    let (min_steps, max_steps, moves) = if with_players { (4, 12, 2) } else { (2, 4, 1) };
+    if !(min_steps..=max_steps).contains(&steps.len()) {
+        return Err(format!(
+            "board sequences require {min_steps}..={max_steps} steps"
+        ));
+    }
+    let mut writes = BTreeSet::new();
+    let mut players = BTreeSet::new();
+    for step in steps {
+        if step
+            .position()
+            .is_some_and(|(row, column)| row > 2 || column > 2)
+        {
+            return Err("board coordinates must be within 0..=2".into());
+        }
+        match *step {
+            BoardStep::Put { row, column } => {
+                if !writes.insert((row, column)) {
+                    return Err("board sequence moves must use different positions".into());
+                }
+            }
+            BoardStep::Read { .. } => {}
+            BoardStep::CapturePlayer { bind } if with_players && players.insert(bind) => {}
+            BoardStep::ReadPlayer { player, .. } | BoardStep::CheckTurn { player }
+                if players.contains(&player) => {}
+            BoardStep::CheckPlayers { first, second, .. }
+                if players.contains(&first) && players.contains(&second) => {}
+            _ => return Err("invalid or unbound board player value".into()),
+        }
+    }
+    if writes.len() != moves {
+        return Err(format!("board sequences require {moves} successful moves"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod board_validation_tests {
+    use super::*;
+
+    #[test]
+    fn player_checks_require_an_earlier_binding_and_distinct_moves() {
+        let player = ValueId(0);
+        let read = BoardStep::ReadPlayer {
+            row: 0,
+            column: 0,
+            player,
+        };
+        let capture = BoardStep::CapturePlayer { bind: player };
+        let first = BoardStep::Put { row: 0, column: 0 };
+        let second = BoardStep::Put { row: 0, column: 1 };
+        let error = validate_board_steps(
+            &[first.clone(), read.clone(), capture.clone(), second.clone()],
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("unbound"));
+        let error = validate_board_steps(
+            &[capture.clone(), first.clone(), read.clone(), first.clone()],
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("different positions"));
+        assert!(validate_board_steps(&[capture, first, read, second], true).is_ok());
+    }
 }
 
 fn string_schema_version(function: &str, signatures: &Signatures, minimum: u32) -> u32 {

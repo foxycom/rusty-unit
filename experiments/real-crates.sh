@@ -78,7 +78,7 @@ verify_import() (
     "$target/debug/rusty-unit" import-preview --archive "$archive" --crate "$workspace" > "$scratch/preview.json"
     jq -e '(.modules | length > 0) and all(.modules[]; .existing_test_module == false)' \
         "$scratch/preview.json" > /dev/null
-    if [[ "$label" == gamie-sequences ]]; then
+    if [[ "$label" == gamie-sequences || "$label" == gamie-turn-cycle ]]; then
         jq -e --arg member "$workspace/gamie/" '
           (.replay | index(["--package", "gamie"]) != null and index(["--features", "tictactoe"]) != null)
           and all(.modules[]; .destination | startswith($member))
@@ -124,10 +124,26 @@ cp "$crates_dir/gamie-0.14.0/Cargo.lock" "$gamie_workspace/Cargo.lock"
 printf '[workspace]\nmembers = ["gamie"]\nresolver = "3"\n' > "$gamie_workspace/Cargo.toml"
 run_release "$gamie_workspace" gamie-sequences gamie 0.14.0 9 9 --package gamie \
     --features tictactoe --board-sequences "$repo/experiments/gamie-board-sequences.json"
+turn_cycle="$repo/experiments/gamie-turn-cycle.json"
+run_release "$gamie_workspace" gamie-turn-cycle gamie 0.14.0 9 9 --package gamie \
+    --features tictactoe --board-sequences "$turn_cycle"
+
+jq '.expect.turn_cycle.next_after_two = "second"' "$turn_cycle" > "$run_root/wrong-turn.json"
+if "$target/debug/rusty-unit" search --crate "$gamie_workspace" --output "$run_root/wrong-turn" \
+    --package gamie --features tictactoe --seed 42 --samples 1 --algorithm dynamosa \
+    --board-sequences "$run_root/wrong-turn.json" 2> "$run_root/wrong-turn.stderr"; then
+    printf 'An incorrect turn expectation unexpectedly passed.\n' >&2
+    exit 1
+fi
+jq -e '.cases[0].outcome == "failed"' "$run_root/wrong-turn/evaluations.json" > /dev/null
+test ! -e "$run_root/wrong-turn/archive-import.json"
+
 verify_import quick-xml "$crates_dir/quick-xml-0.42.0" import-replay.json
 verify_import gamie-sequences "$gamie_workspace" workspace-import-replay.json
+verify_import gamie-turn-cycle "$gamie_workspace" turn-cycle-import-replay.json
 jq -s --slurpfile imported "$run_root/import-replay.json" \
     --slurpfile workspace_imported "$run_root/workspace-import-replay.json" \
-    '{schema_version: 2, runs: ., import_replay: $imported[0], workspace_import_replay: $workspace_imported[0]}' \
-    "$run_root"/{quick-xml,time,humantime,gamie,gamie-sequences}/replay-report.json > "$run_root/replay-report.json"
+    --slurpfile turn_cycle_imported "$run_root/turn-cycle-import-replay.json" \
+    '{schema_version: 2, runs: ., import_replay: $imported[0], workspace_import_replay: $workspace_imported[0], turn_cycle_import_replay: $turn_cycle_imported[0], wrong_turn_rejected: true}' \
+    "$run_root"/{quick-xml,time,humantime,gamie,gamie-sequences,gamie-turn-cycle}/replay-report.json > "$run_root/replay-report.json"
 printf 'Combined report: %s/replay-report.json\n' "$run_root"

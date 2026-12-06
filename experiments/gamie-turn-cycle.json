@@ -1,0 +1,14 @@
+{
+  "constructor": "tictactoe::Game::new",
+  "put": "tictactoe::Game::put",
+  "get": "tictactoe::Game::get",
+  "next_player": "tictactoe::Game::next_player",
+  "expect": {
+    "untouched_occupied": false,
+    "played_occupied": true,
+    "turn_cycle": {
+      "different_players": true,
+      "next_after_two": "first"
+    }
+  }
+}

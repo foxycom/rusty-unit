@@ -534,13 +534,25 @@ pub(crate) fn repeated_move_target(
             let TyKind::Adt(player, player_args) = args.type_at(0).kind() else {
                 return None;
             };
-            if !player_args.is_empty()
-                || unit_enum_at(tcx, player.did(), callable_type_path(tcx, player.did())?).is_none()
-            {
+            if !player_args.is_empty() {
                 return None;
             }
+            let player = unit_enum_at(tcx, player.did(), callable_type_path(tcx, player.did())?)?;
             Output::BoardRead {
                 owner: owner_path.clone(),
+                player: Some(player),
+            }
+        }
+        [receiver]
+            if has_self
+                && args.is_empty()
+                && matches!(receiver.kind(),
+            TyKind::Ref(_, inner, mutability) if *inner == owner && !mutability.is_mut()) =>
+        {
+            let player = unit_enum_at(tcx, result.did(), callable_type_path(tcx, result.did())?)?;
+            Output::BoardPlayer {
+                owner: owner_path.clone(),
+                player,
             }
         }
         _ => return None,

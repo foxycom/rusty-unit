@@ -54,9 +54,12 @@ replayable test, not just another signature that can be analyzed.
 
 The [Gamie board plan](experiments/gamie-board-sequences.json) now generates
 short read/write sequences on one mutable game. The seed varies the positions
-and read order; the plan supplies the expected occupancy. The next step is
-to compose broader sequences with multiple state changes and pass return
-values between calls. Explicit properties and supplied expectations remain
+and read order; the plan supplies the expected occupancy. A
+[two-move plan](experiments/gamie-turn-cycle.json) varies ordered pairs of
+fields, captures each active player before the move, and checks that both
+fields retain the right players and the turn returns to the first player.
+Longer sequences covering completed games and richer return-value chains are
+the next opportunity. Explicit properties and supplied expectations remain
 distinct from coverage-only tests.
 
 ### Easier adoption of generated suites
@@ -83,6 +86,11 @@ and replay in fresh copies of standalone Quick-XML and the Gamie workspace.
 | Humantime 2.4.0 | 96 | 171/179 | 28 passed | [Parser coverage only](experiments/humantime-corpus.json) in this run; [explicit parser expectations](experiments/humantime-expectations.json) were verified separately |
 | Gamie 0.14.0, Tic-Tac-Toe | 2 | 16/19 | 2 passed | [A legal first move and rejection of a repeated move on the same square](experiments/gamie-repeated-move-checks.json) |
 | Gamie 0.14.0, workspace member with Tic-Tac-Toe | 9 | 18/22 | 9 passed | [Generated position and read-order variations with explicit occupancy checks](experiments/gamie-board-sequences.json) |
+| Gamie 0.14.0, two moves with Tic-Tac-Toe | 9 | 19/23 | 9 passed | [Player identity on both fields and a return to the first player's turn](experiments/gamie-turn-cycle.json) |
+
+The two-move archive also passes after patch import into a fresh Gamie
+workspace. The same run rejects a deliberately wrong turn expectation
+without producing a verified archive.
 
 The [enum sampling comparison](experiments/compare-enum-sampling.sh) illustrates
 why the reports retain the seed, budget and selected functions. For Time at
